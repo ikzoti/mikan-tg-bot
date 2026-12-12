@@ -1,0 +1,171 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"mikanbot/internal/guard"
+	"mikanbot/internal/plus"
+	"mikanbot/internal/tgate"
+	"mikanbot/internal/tgbot"
+)
+
+var (
+	version = "dev"
+	addonID = "mikan-tg-bot"
+)
+
+func main() {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	sock := cmp.Or(os.Getenv("MIKAN_SDK_SOCKET"), os.Getenv("SUBS_SDK_SOCKET"))
+	if sock == "" {
+		log.Error("start the bot via npm start so the SDK bridge socket is available")
+		os.Exit(2)
+	}
+	log.Info("mikan-tg-bot starting", "version", version, "id", addonID)
+	page := pageOfEnv()
+	run := func(ctx context.Context, ac access) {
+		a := newAddon(ac.panelURL, ac.panelToken, ac.botURL, ac.botToken, log)
+		a.plus(ac, page, sock)
+		a.Run(ctx)
+	}
+	if page.state != "" {
+		watchState(ctx, page.state, page.id, 10*time.Second, log, run)
+	} else {
+		ac, err := accessOfEnv()
+		if err != nil {
+			log.Error("no access to panel", "err", err)
+			os.Exit(2)
+		}
+		run(ctx, ac)
+	}
+	log.Info("mikan-tg-bot stopped")
+}
+
+type addon struct {
+	log     *slog.Logger
+	kv      *plus.KV
+	client  *tgate.Client
+	out     *tgate.Outbox
+	bot     *tgbot.Bot
+	backend *tgbot.Remote
+	running sync.WaitGroup
+	ready   func(context.Context) error
+	extra   []func(ctx context.Context)
+}
+
+func newAddon(panelURL, panelToken, botURL, botToken string, log *slog.Logger) *addon {
+	a := &addon{log: log}
+	a.kv = plus.NewKV(panelURL, panelToken, nil)
+	a.client = tgate.NewClient(botURL, botToken, nil)
+	a.out = tgate.NewOutbox(a.client, tgate.DefaultLimits, time.Now, func(int64) {},
+		func(err error) { log.Warn("send", "err", err) })
+	a.backend = tgbot.NewRemote(panelURL, panelToken, nil)
+	a.bot = tgbot.New(tgbot.Deps{
+		Backend: a.backend,
+		Client:  a.client,
+		Outbox:  a.out,
+		Go:      a.running.Go,
+		Log:     log,
+		Now:     time.Now,
+		Guard:   guard.New(guard.DefaultConfig(), time.Now),
+		KV:      a.kv,
+	})
+	return a
+}
+
+func (a *addon) Run(ctx context.Context) {
+	defer a.running.Wait()
+	for _, f := range a.extra {
+		a.running.Go(func() { f(ctx) })
+	}
+	a.running.Go(func() { a.out.Run(ctx) })
+	a.running.Go(func() { a.setUp(ctx) })
+	a.updates(ctx)
+}
+
+func (a *addon) setUp(ctx context.Context) {
+	backoff := time.Second
+	for ctx.Err() == nil {
+		if a.ready != nil && a.ready(ctx) != nil {
+			sleep(ctx, 3*time.Second)
+			continue
+		}
+		err := a.bot.Started(ctx)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		a.log.Warn("setup chats", "err", err)
+		sleep(ctx, backoff)
+		backoff = min(2*backoff, time.Minute)
+	}
+}
+
+func (a *addon) updates(ctx context.Context) {
+	pool := newUpdatePool(a.bot.Update)
+	pool.Start(ctx)
+	defer pool.Stop()
+
+	var offset int64
+	backoff := time.Second
+	refused := false
+	for ctx.Err() == nil {
+		if a.ready != nil && a.ready(ctx) != nil {
+			sleep(ctx, 3*time.Second)
+			continue
+		}
+		ups, err := a.client.Updates(ctx, offset)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if notHolder(err) {
+				if !refused {
+					a.log.Info("bot is currently held by another addon; waiting for admin handoff")
+				}
+				refused = true
+				sleep(ctx, min(backoff, 10*time.Second))
+				backoff = min(2*backoff, time.Minute)
+				continue
+			}
+			a.log.Warn("updates", "err", err)
+			sleep(ctx, backoff)
+			backoff = min(2*backoff, time.Minute)
+			continue
+		}
+		if refused {
+			a.log.Info("bot is now held by this addon")
+			refused = false
+			_ = a.bot.Started(ctx)
+		}
+		backoff = time.Second
+		a.bot.AnswerAll(ctx, ups)
+		for _, up := range ups {
+			pool.Submit(ctx, up)
+			offset = up.UpdateID + 1
+		}
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+func notHolder(err error) bool {
+	var ae *tgate.APIError
+	return errors.As(err, &ae) && ae.Code == 401
+}

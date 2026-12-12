@@ -4,7 +4,7 @@ node_modules
 deploy
 tools
 README.md
-mikan-tg-bot
-mikan-tg-bot.exe
-mikan-addon.json
-mikan-addon.json.sig
+/mikan-tg-bot
+/mikan-tg-bot.exe
+/mikan-addon.json
+/mikan-addon.json.sig

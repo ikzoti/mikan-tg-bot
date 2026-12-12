@@ -1,7 +1,7 @@
 node_modules/
-mikan-tg-bot
-mikan-tg-bot.exe
-mikan-addon.json
-mikan-addon.json.sig
+/mikan-tg-bot
+/mikan-tg-bot.exe
+/mikan-addon.json
+/mikan-addon.json.sig
 .DS_Store
 *.log
