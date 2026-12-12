@@ -261,7 +261,7 @@
           <span id="sdk-pill" class="pill">—</span>
         </div>
         <p class="hint">Создайте API-ключ с полным доступом в «Настройки → Безопасность → API» панели Mikan.</p>
-        <form id="sdk-form" class="stack gap-top-sm">
+        <div id="sdk-form" class="stack gap-top-sm">
           <div class="field">
             <label for="sdk-base">Адрес API (до /api/v1)</label>
             <input id="sdk-base" type="url" autocomplete="off" spellcheck="false" placeholder="https://panel.example/…/api/v1">
@@ -271,10 +271,10 @@
             <input id="sdk-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="mk_…">
           </div>
           <div class="row wrap">
-            <button type="submit" class="btn primary small">Сохранить подключение</button>
+            <button type="button" id="sdk-save" class="btn primary small">Сохранить подключение</button>
             <span id="sdk-result" class="muted small"></span>
           </div>
-        </form>
+        </div>
       </div>
 
       <div class="card">
@@ -283,7 +283,7 @@
           <span id="hook-pill" class="pill">—</span>
         </div>
         <p class="hint">Добавьте этот адрес в «Настройки → Безопасность → Вебхуки» (разрешите локальные назначения) и сохраните выданный секрет.</p>
-        <form id="hook-form" class="stack gap-top-sm">
+        <div id="hook-form" class="stack gap-top-sm">
           <div class="field">
             <label for="hook-url">Адрес получателя</label>
             <div class="row">
@@ -296,10 +296,10 @@
             <input id="hook-secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="whsec_…">
           </div>
           <div class="row wrap">
-            <button type="submit" class="btn primary small">Сохранить секрет</button>
+            <button type="button" id="hook-save" class="btn primary small">Сохранить секрет</button>
             <span id="hook-result" class="muted small"></span>
           </div>
-        </form>
+        </div>
       </div>
     </div>
 

@@ -97,6 +97,39 @@ window.K = (() => {
     toastTimer = setTimeout(() => (t.hidden = true), 2000);
   }
 
+  async function copyText(text, fallbackInput, okMsg = "Скопировано") {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        toast(okMsg);
+        return true;
+      }
+    } catch {}
+    try {
+      if (fallbackInput) {
+        fallbackInput.focus();
+        fallbackInput.select();
+        if (document.execCommand && document.execCommand("copy")) {
+          toast(okMsg);
+          return true;
+        }
+        toast("Выделено — нажмите Ctrl+C");
+        return false;
+      }
+      const tmp = el("textarea", { style: "position:fixed;opacity:0;pointer-events:none" });
+      tmp.value = text;
+      document.body.append(tmp);
+      tmp.focus();
+      tmp.select();
+      const ok = !!(document.execCommand && document.execCommand("copy"));
+      tmp.remove();
+      if (ok) toast(okMsg);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
   function ask(btn, question, yes, yesLabel = "Да") {
     const box = el("span", { class: "ask-box" },
       el("span", { text: question }),
@@ -575,7 +608,7 @@ window.K = (() => {
   }
 
   return {
-    $, clone, newID, el, rpc, failText, ago, fmtTime, showError, toast, ask,
+    $, clone, newID, el, rpc, failText, ago, fmtTime, showError, toast, copyText, ask,
     STYLE_NAMES, MEDIA_NAMES, EMOJI_ID_RE,
     renderMarkdown, bindApp, tariffChips, emojiInput, markdownToolbar,
     attachment, mediaEditor, rowsEditor, tgPreview, messageEditor, statsText,

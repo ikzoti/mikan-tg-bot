@@ -310,7 +310,14 @@ window.MenuTab = (() => {
 
   function applyView(v, force) {
     view = v;
-    const incoming = clone(v.menu || { on: false, main: "", expired: "", welcome: "", screens: [] });
+    const raw = clone(v.menu || {});
+    const incoming = {
+      on: !!raw.on,
+      main: raw.main || "",
+      expired: raw.expired || "",
+      welcome: raw.welcome || "",
+      screens: Array.isArray(raw.screens) ? raw.screens : [],
+    };
     if (force || !saved || !dirty()) {
       saved = clone(incoming);
       draft = clone(incoming);

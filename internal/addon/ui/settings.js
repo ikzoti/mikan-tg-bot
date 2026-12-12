@@ -2,20 +2,40 @@
 "use strict";
 
 (() => {
-  const { $, el, clone, rpc, failText, showError, toast, ago, fmtTime, ask, bindApp } = K;
+  const { $, el, clone, rpc, failText, showError, toast, copyText, ago, fmtTime, ask, bindApp } = K;
 
   let view = null;
   let savedSettings = null;
   let draftSettings = null;
   let saving = false;
 
-  function settingsComparable(s) {
-    return JSON.stringify({
-      look: s.look,
-      guard: s.guard,
-      texts: s.texts,
+  function normalizeSettings(raw) {
+    const s = clone(raw || {});
+    const look = s.look || {};
+    const guard = s.guard || {};
+    return {
+      look: {
+        on: !!look.on,
+        strip_emoji: !!look.strip_emoji,
+        emoji: look.emoji || {},
+        icons: look.icons || {},
+        library: Array.isArray(look.library) ? look.library : [],
+      },
+      guard: {
+        enabled: !!guard.enabled,
+        msg_rate: Number(guard.msg_rate) || 1.5,
+        msg_burst: Number(guard.msg_burst) || 6,
+        link_max_attempts: Number(guard.link_max_attempts) || 5,
+        link_window_min: Number(guard.link_window_min) || 10,
+        transfer_cooldown_hours: Number(guard.transfer_cooldown_hours) || 6,
+      },
+      texts: s.texts || {},
       test_chat: Number(s.test_chat) || 0,
-    });
+    };
+  }
+
+  function settingsComparable(s) {
+    return JSON.stringify(normalizeSettings(s));
   }
 
   function settingsDirty() {
@@ -179,7 +199,7 @@
   function applyStatus(v, force = false) {
     view = v;
     renderHeader(v);
-    const incomingSettings = clone(v.settings || v.defaults);
+    const incomingSettings = normalizeSettings(v.settings || v.defaults);
     if (force || !savedSettings || !settingsDirty()) {
       savedSettings = clone(incomingSettings);
       draftSettings = clone(incomingSettings);
@@ -216,8 +236,9 @@
         const r = await rpc("PUT", "/settings", draftSettings, 20000, 2);
         if (r.status !== 200) { showError(failText(r)); return; }
         latest = r.body;
-        savedSettings = clone(latest.settings);
-        draftSettings = clone(latest.settings);
+        const norm = normalizeSettings(latest.settings || latest.defaults);
+        savedSettings = clone(norm);
+        draftSettings = clone(norm);
         bindSettingsInputs(draftSettings);
         LookTab.bindDraft(latest, draftSettings);
       }
@@ -287,41 +308,60 @@
   $("guard-win").oninput = () => { draftSettings.guard.link_window_min = Number($("guard-win").value) || 10; updateSavebar(); };
   $("guard-transfer").oninput = () => { draftSettings.guard.transfer_cooldown_hours = Number($("guard-transfer").value) || 6; updateSavebar(); };
 
-  // SDK & Webhook Integration forms
-  $("sdk-form").onsubmit = async (ev) => {
-    ev.preventDefault();
+  // SDK & Webhook Integration controls (button onclick + Enter — Mikan iframe sandbox omits allow-forms)
+  async function saveSDK() {
+    const base = $("sdk-base").value.trim();
+    const key = $("sdk-key").value.trim();
+    if (!base || !key) {
+      $("sdk-result").textContent = "Укажите HTTPS-адрес API (до /api/v1) и ключ SDK (mk_…).";
+      return;
+    }
+    $("sdk-save").disabled = true;
     $("sdk-result").textContent = "Проверяю подключение…";
-    const r = await rpc("PUT", "/integration", { base: $("sdk-base").value.trim(), key: $("sdk-key").value.trim() }, 20000);
-    if (r.status === 200) {
-      $("sdk-key").value = "";
-      $("sdk-result").textContent = "✅ Подключение сохранено.";
-      loadStatus(false);
-    } else {
-      $("sdk-result").textContent = failText(r);
-    }
-  };
-
-  $("hook-form").onsubmit = async (ev) => {
-    ev.preventDefault();
-    $("hook-result").textContent = "Сохраняю…";
-    const r = await rpc("PUT", "/integration", { secret: $("hook-secret").value.trim() }, 20000);
-    if (r.status === 200) {
-      $("hook-secret").value = "";
-      $("hook-result").textContent = "✅ Секрет сохранён. Нажмите «Отправить тест» в панели Mikan.";
-      loadStatus(false);
-    } else {
-      $("hook-result").textContent = failText(r);
-    }
-  };
-
-  $("hook-copy").onclick = async () => {
     try {
-      await navigator.clipboard.writeText($("hook-url").value);
-      toast("Адрес скопирован");
-    } catch {
-      $("hook-url").select();
+      const r = await rpc("PUT", "/integration", { base, key }, 20000);
+      if (r.status === 200) {
+        $("sdk-key").value = "";
+        $("sdk-result").textContent = "✅ Подключение сохранено.";
+        loadStatus(false);
+      } else {
+        $("sdk-result").textContent = failText(r);
+      }
+    } finally {
+      $("sdk-save").disabled = false;
     }
-  };
+  }
+
+  async function saveHook() {
+    const secret = $("hook-secret").value.trim();
+    if (!secret) {
+      $("hook-result").textContent = "Введите секрет вебхука (whsec_…).";
+      return;
+    }
+    $("hook-save").disabled = true;
+    $("hook-result").textContent = "Сохраняю…";
+    try {
+      const r = await rpc("PUT", "/integration", { secret }, 20000);
+      if (r.status === 200) {
+        $("hook-secret").value = "";
+        $("hook-result").textContent = "✅ Секрет сохранён. Нажмите «Отправить тест» в панели Mikan.";
+        loadStatus(false);
+      } else {
+        $("hook-result").textContent = failText(r);
+      }
+    } finally {
+      $("hook-save").disabled = false;
+    }
+  }
+
+  $("sdk-save").onclick = saveSDK;
+  $("hook-save").onclick = saveHook;
+  for (const id of ["sdk-base", "sdk-key"]) {
+    $(id).addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); saveSDK(); } });
+  }
+  $("hook-secret").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); saveHook(); } });
+
+  $("hook-copy").onclick = () => copyText($("hook-url").value, $("hook-url"), "Адрес скопирован");
 
   // Diagnostics controls
   $("diag-refresh").onclick = loadDiagnostics;
@@ -348,9 +388,7 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
-  $("export-copy").onclick = async () => {
-    try { await navigator.clipboard.writeText(lastExport); toast("JSON скопирован"); } catch {}
-  };
+  $("export-copy").onclick = () => copyText(lastExport, $("export-text"), "JSON скопирован");
   $("import-file").onchange = async (ev) => {
     const f = ev.target.files?.[0];
     if (!f) return;

@@ -77,3 +77,14 @@ test("UI scripts contain no unsafe innerHTML assignments outside renderMarkdown"
     }
   }
 });
+
+test("UI contains no HTML <form> or submit buttons (Mikan iframe sandbox omits allow-forms)", () => {
+  const html = readFileSync(new URL("../internal/addon/ui/index.html", import.meta.url), "utf8");
+  assert.ok(!/<form\b/i.test(html), "index.html must not contain <form> tags");
+  assert.ok(!/type\s*=\s*["']submit["']/i.test(html), "index.html must not contain submit buttons");
+  const scripts = ["core.js", "menu.js", "notify.js", "broadcast.js", "look.js", "settings.js"];
+  for (const name of scripts) {
+    const src = readFileSync(new URL("../internal/addon/ui/" + name, import.meta.url), "utf8");
+    assert.ok(!/\.onsubmit\b/.test(src), `${name} must not rely on onsubmit inside sandboxed iframe`);
+  }
+});

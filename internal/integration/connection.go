@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -58,11 +59,14 @@ func (c *Connection) Get(ctx context.Context) (Credentials, error) {
 	return c.read(ctx)
 }
 
-var secretPattern = regexp.MustCompile(`^whsec_[A-Za-z0-9]{40}$`)
+var secretPattern = regexp.MustCompile(`^whsec_[A-Za-z0-9_-]{16,128}$`)
 
 func (c *Connection) Save(ctx context.Context, edit Credentials) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if strings.TrimSpace(edit.Base) == "" && strings.TrimSpace(edit.Key) == "" && strings.TrimSpace(edit.Secret) == "" {
+		return errors.New("укажите данные подключения или секрет вебхука")
+	}
 	value, err := c.read(ctx)
 	if err != nil {
 		return err
@@ -86,7 +90,7 @@ func (c *Connection) Save(ctx context.Context, edit Credentials) error {
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return errors.New("панель не приняла адрес или ключ SDK")
+			return fmt.Errorf("панель не приняла адрес или ключ SDK (HTTP %d)", resp.StatusCode)
 		}
 		value.Base, value.Key = edit.Base, edit.Key
 	}

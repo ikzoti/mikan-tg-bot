@@ -239,10 +239,12 @@ window.NotifyTab = (() => {
 
       const card = el("div", { class: "subcard" }, head);
       if (isOpen) {
-        if (!draft.hooks[typ]) draft.hooks[typ] = cur;
+        const ensureHook = () => {
+          if (!draft.hooks[typ]) draft.hooks[typ] = cur;
+        };
         const onCb = el("input", { type: "checkbox" });
         onCb.checked = !!cur.on;
-        onCb.onchange = () => { cur.on = onCb.checked; onChange(); renderHooks(); };
+        onCb.onchange = () => { ensureHook(); cur.on = onCb.checked; onChange(); renderHooks(); };
 
         const chatIn = el("input", {
           type: "text", inputmode: "numeric", spellcheck: "false",
@@ -250,6 +252,7 @@ window.NotifyTab = (() => {
           placeholder: typ.startsWith("node.") ? "Обязательно: Telegram ID чата админа" : "Пусто — отправить подписчику из события",
         });
         chatIn.oninput = () => {
+          ensureHook();
           const v = chatIn.value.trim();
           cur.chat = /^-?\d+$/.test(v) ? Number(v) : 0;
           chatIn.classList.toggle("invalid", v !== "" && !/^-?\d+$/.test(v));
@@ -260,7 +263,7 @@ window.NotifyTab = (() => {
         card.append(el("div", { class: "stack gap-top" },
           el("label", { class: "switch" }, onCb, el("span", { text: "Отправлять реакцию при событии " + typ })),
           el("div", { class: "field narrow-input" }, el("label", { text: "ID чата получателя (пусто = клиент из события)" }), chatIn),
-          messageEditor(cur.message, onChange, meta.vars)));
+          messageEditor(cur.message, () => { ensureHook(); onChange(); }, meta.vars)));
       }
       box.append(card);
     }
@@ -295,7 +298,12 @@ window.NotifyTab = (() => {
 
   function applyView(v, force) {
     view = v;
-    const incoming = clone(v.auto || { rules: [], builtin: {}, hooks: {} });
+    const raw = clone(v.auto || {});
+    const incoming = {
+      rules: Array.isArray(raw.rules) ? raw.rules : [],
+      builtin: raw.builtin || {},
+      hooks: raw.hooks || {},
+    };
     if (force || !saved || !dirty()) {
       saved = clone(incoming);
       draft = clone(incoming);
