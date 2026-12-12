@@ -1,0 +1,583 @@
+// Shared RPC transport, exact Telegram Markdown previewer, and reusable UI widgets.
+"use strict";
+
+window.K = (() => {
+  const $ = (id) => document.getElementById(id);
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+  const newID = () => Math.random().toString(36).slice(2, 10).replace(/[^a-z0-9]/g, "x");
+
+  const STYLE_NAMES = { "": "Обычный", primary: "Синий", success: "Зелёный", danger: "Красный" };
+  const MEDIA_NAMES = { photo: "Фото", video: "Видео", animation: "GIF", document: "Документ" };
+  const EMOJI_ID_RE = /^\d{5,25}$/;
+
+  let seq = 0;
+  const waiting = new Map();
+  window.addEventListener("message", (ev) => {
+    if (ev.source !== window.parent) return;
+    const m = ev.data;
+    if (!m || m.type !== "rpc-result" || !waiting.has(m.id)) return;
+    const { resolve, timer } = waiting.get(m.id);
+    clearTimeout(timer);
+    waiting.delete(m.id);
+    resolve({ status: m.status, body: m.body });
+  });
+
+  function rpc(method, path, body, wait = 45000, tries = 1) {
+    return new Promise((resolve) => {
+      let done = false;
+      const ids = [];
+      const finish = (r) => {
+        if (done) return;
+        done = true;
+        for (const id of ids) {
+          const w = waiting.get(id);
+          if (w) clearTimeout(w.timer);
+          waiting.delete(id);
+        }
+        resolve(r);
+      };
+      const ask = (left) => {
+        const id = "c" + ++seq;
+        ids.push(id);
+        const timer = setTimeout(() => (left > 1 ? ask(left - 1) : finish({ status: 0, body: { code: "timeout" } })), wait);
+        waiting.set(id, { resolve: finish, timer });
+        window.parent.postMessage({ type: "rpc", id, method, path, body }, "*");
+      };
+      ask(tries);
+    });
+  }
+
+  const failText = (r) =>
+    (r.body && r.body.message) ||
+    (r.status === 0 ? "Панель не ответила." : r.status === 502 ? "Аддон не отвечает панели." : "Ошибка " + r.status + (r.body && r.body.code ? " (" + r.body.code + ")" : ""));
+
+  function el(tag, attrs, ...kids) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === "class") n.className = v;
+      else if (k === "text") n.textContent = v;
+      else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, v === true ? "" : v);
+    }
+    for (const k of kids.flat()) {
+      if (k != null && k !== false) n.append(k.nodeType ? k : document.createTextNode(String(k)));
+    }
+    return n;
+  }
+
+  function ago(unix) {
+    if (!unix) return "—";
+    const s = Math.max(0, Math.round(Date.now() / 1000 - unix));
+    if (s < 60) return "только что";
+    const m = Math.round(s / 60);
+    if (m < 60) return m + " мин назад";
+    const h = Math.round(m / 60);
+    if (h < 48) return h + " ч назад";
+    return Math.round(h / 24) + " дн назад";
+  }
+
+  function fmtTime(unix) {
+    if (!unix) return "—";
+    return new Date(unix * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function showError(text) {
+    const node = $("error");
+    node.textContent = text || "";
+    node.hidden = !text;
+  }
+
+  let toastTimer = null;
+  function toast(msg = "Сохранено") {
+    const t = $("toast");
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.hidden = true), 2000);
+  }
+
+  function ask(btn, question, yes, yesLabel = "Да") {
+    const box = el("span", { class: "ask-box" },
+      el("span", { text: question }),
+      el("button", { type: "button", class: "btn tiny danger", text: yesLabel, onclick: () => { box.replaceWith(btn); yes(); } }),
+      el("button", { type: "button", class: "btn tiny", text: "Отмена", onclick: () => box.replaceWith(btn) }));
+    btn.replaceWith(box);
+  }
+
+  function escHTML(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  // Exact XSS-safe Markdown preview matching Go's internal/tgbot/markdown.go:
+  // **bold**, *italic*, _italic_, __underline__, ~~strike~~, ||spoiler||, `code`, ```block```, > quote, # heading, [label](url).
+  function renderInline(src, sampleVars) {
+    const codeTokens = [];
+    let s = escHTML(src);
+    s = s.replace(/`([^`\n]+)`/g, (_, inner) => {
+      const idx = codeTokens.push(`<code>${inner}</code>`) - 1;
+      return `\u0000CODE${idx}\u0000`;
+    });
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|tg:\/\/[^\s)]+)\)/g, (_, label, href) => {
+      return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    });
+    s = s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+    s = s.replace(/__(.+?)__/g, "<u>$1</u>");
+    s = s.replace(/~~(.+?)~~/g, "<s>$1</s>");
+    s = s.replace(/\|\|(.+?)\|\|/g, '<span class="tg-spoiler" title="Спойлер (наведите)">$1</span>');
+    s = s.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, "$1<i>$2</i>");
+    s = s.replace(/(^|[^\w_])_([^_\n]+)_(?!_)/g, "$1<i>$2</i>");
+    s = s.replace(/\{([a-z0-9_]+)\}/g, (m, k) => {
+      if (sampleVars && sampleVars[k] != null) return escHTML(sampleVars[k]);
+      return `<span class="var-hl">${m}</span>`;
+    });
+    return s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)]);
+  }
+
+  function renderMarkdown(text, sampleVars) {
+    if (!text || !text.trim()) return '<span class="muted">Текст не задан</span>';
+    const lines = String(text).replace(/\r\n/g, "\n").split("\n");
+    const out = [];
+    for (let i = 0; i < lines.length; ) {
+      const line = lines[i];
+      if (/^ {0,3}```/.test(line)) {
+        const block = [];
+        let j = i + 1;
+        while (j < lines.length && !/^ {0,3}```\s*$/.test(lines[j])) {
+          block.push(lines[j++]);
+        }
+        out.push(`<pre>${escHTML(block.join("\n"))}</pre>`);
+        i = j + 1;
+        continue;
+      }
+      if (/^ {0,3}> ?/.test(line)) {
+        const q = [];
+        while (i < lines.length && /^ {0,3}> ?/.test(lines[i])) {
+          q.push(lines[i].replace(/^ {0,3}> ?/, ""));
+          i++;
+        }
+        out.push(`<blockquote>${renderInline(q.join("\n"), sampleVars)}</blockquote>`);
+        continue;
+      }
+      const hm = line.match(/^ {0,3}#{1,6}[ \t]+(.+)$/);
+      if (hm) {
+        out.push(`<b>${renderInline(hm[1], sampleVars)}</b>`);
+        i++;
+        continue;
+      }
+      out.push(renderInline(line, sampleVars));
+      i++;
+    }
+    return out.join("\n");
+  }
+
+  // Shared app state accessors (populated by settings.js)
+  let appCtx = {
+    getView: () => null,
+    getMenu: () => null,
+    getLibrary: () => [],
+    getTestChat: () => 0,
+    onDirty: () => {},
+  };
+
+  function bindApp(ctx) { appCtx = ctx; }
+
+  // Reusable Tariff Chips component
+  function tariffChips(selected, allTariffs, onChange) {
+    const list = [...new Set([...(allTariffs || []), ...(selected || [])])];
+    const box = el("div", { class: "chip-group" });
+    if (!list.length) {
+      box.append(el("span", { class: "muted small", text: "Тарифы появятся после подключения SDK." }));
+      return box;
+    }
+    let current = new Set(selected || []);
+    const draw = () => {
+      box.replaceChildren();
+      for (const name of list) {
+        const active = current.has(name);
+        box.append(el("button", {
+          type: "button",
+          class: "chip" + (active ? " selected" : ""),
+          text: (active ? "✓ " : "") + name,
+          onclick: () => {
+            if (current.has(name)) current.delete(name);
+            else current.add(name);
+            draw();
+            onChange([...current]);
+          },
+        }));
+      }
+    };
+    draw();
+    return box;
+  }
+
+  // Reusable Emoji Picker Popover
+  let activePopover = null;
+  function closePopover() {
+    if (activePopover) {
+      activePopover.remove();
+      activePopover = null;
+    }
+  }
+  document.addEventListener("click", (ev) => {
+    if (activePopover && !activePopover.contains(ev.target) && !ev.target.closest("[data-emoji-trigger]")) {
+      closePopover();
+    }
+  });
+
+  function emojiInput(value, onChange, placeholder = "ID эмодзи") {
+    const input = el("input", {
+      type: "text",
+      inputmode: "numeric",
+      spellcheck: "false",
+      placeholder,
+      value: value || "",
+    });
+    const validate = () => {
+      const v = input.value.trim();
+      input.classList.toggle("invalid", v !== "" && !EMOJI_ID_RE.test(v));
+    };
+    input.addEventListener("input", () => {
+      validate();
+      onChange(input.value.trim());
+    });
+    validate();
+
+    const trigger = el("button", {
+      type: "button",
+      class: "btn small",
+      "data-emoji-trigger": "1",
+      title: "Выбрать из библиотеки эмодзи",
+      text: "✨",
+      onclick: (ev) => {
+        ev.stopPropagation();
+        closePopover();
+        const lib = appCtx.getLibrary() || [];
+        const pop = el("div", { class: "emoji-popover" });
+        const search = el("input", { type: "text", placeholder: "Поиск по имени или ID…" });
+        const listBox = el("div", { class: "emoji-grid" });
+        const renderList = () => {
+          const q = search.value.trim().toLowerCase();
+          listBox.replaceChildren();
+          const filtered = lib.filter((it) => !q || (it.name + " " + it.id + " " + (it.char || "")).toLowerCase().includes(q));
+          if (!filtered.length) {
+            listBox.append(el("p", { class: "empty small", text: lib.length ? "Ничего не найдено." : "Библиотека пуста — добавьте эмодзи во вкладке «Оформление и тексты»." }));
+            return;
+          }
+          for (const it of filtered.slice(0, 60)) {
+            listBox.append(el("button", {
+              type: "button",
+              class: "emoji-pick-row",
+              onclick: () => {
+                input.value = it.id;
+                validate();
+                onChange(it.id);
+                closePopover();
+              },
+            }, el("span", { text: (it.char ? it.char + " " : "") + it.name }), el("code", { text: it.id.slice(-6) })));
+          }
+        };
+        search.addEventListener("input", renderList);
+        const clearBtn = el("button", {
+          type: "button", class: "btn tiny danger", text: "Очистить",
+          onclick: () => { input.value = ""; validate(); onChange(""); closePopover(); },
+        });
+        pop.append(el("div", { class: "row between" }, el("b", { text: "Библиотека эмодзи" }), clearBtn), el("div", { class: "gap-top-sm" }, search), listBox);
+        document.body.append(pop);
+        const rect = trigger.getBoundingClientRect();
+        pop.style.left = Math.max(12, Math.min(window.innerWidth - 332, rect.left - 240)) + "px";
+        pop.style.top = Math.max(12, Math.min(window.innerHeight - 370, rect.bottom + 6)) + "px";
+        activePopover = pop;
+        renderList();
+        search.focus();
+      },
+    });
+    return el("div", { class: "emoji-input-wrap" }, input, trigger);
+  }
+
+  // Reusable Markdown Toolbar + Variable Chips
+  function markdownToolbar(textarea, varKeys, onEdit) {
+    const wrap = (before, after = before, placeholder = "текст") => {
+      const start = textarea.selectionStart ?? textarea.value.length;
+      const end = textarea.selectionEnd ?? start;
+      const sel = textarea.value.slice(start, end) || placeholder;
+      textarea.value = textarea.value.slice(0, start) + before + sel + after + textarea.value.slice(end);
+      textarea.focus();
+      textarea.setSelectionRange(start + before.length, start + before.length + sel.length);
+      onEdit();
+    };
+    const tools = [
+      ["B", "Жирный (**)", () => wrap("**")],
+      ["I", "Курсив (*)", () => wrap("*")],
+      ["U", "Подчёркнутый (__)", () => wrap("__")],
+      ["S", "Зачёркнутый (~~)", () => wrap("~~")],
+      ["Спойлер", "Спойлер (||)", () => wrap("||")],
+      ["Код", "Моноширинный (`)", () => wrap("`")],
+      ["Цитата", "Цитата (>)", () => wrap("> ", "", "текст цитаты")],
+      ["Ссылка", "Ссылка [текст](https://)", () => wrap("[", "](https://example.com)", "текст")],
+    ];
+    const bar = el("div", { class: "md-toolbar" }, ...tools.map(([label, title, fn]) =>
+      el("button", { type: "button", class: "md-btn", title, text: label, onclick: fn })));
+
+    const vars = el("div", { class: "var-chips" });
+    for (const k of varKeys || []) {
+      const token = "{" + k + "}";
+      vars.append(el("button", {
+        type: "button",
+        class: "var-chip",
+        text: token,
+        onclick: () => wrap(token, "", ""),
+      }));
+    }
+    return el("div", {}, bar, varKeys && varKeys.length ? vars : null);
+  }
+
+  // Attachment helper
+  function attachment(m) {
+    return m.media || (m.photo ? { kind: "photo", source: m.photo } : null);
+  }
+
+  function mediaEditor(m, changed) {
+    const cur = attachment(m);
+    const kind = el("select", { "aria-label": "Тип вложения" }, el("option", { value: "", text: "Без вложения" }));
+    for (const [k, label] of Object.entries(MEDIA_NAMES)) kind.append(el("option", { value: k, text: label }));
+    kind.value = cur?.kind || "";
+    const src = el("input", { type: "text", spellcheck: "false", placeholder: "https://… или Telegram file_id", value: cur?.source || "" });
+    src.hidden = !kind.value;
+    const sync = () => {
+      src.hidden = !kind.value;
+      delete m.photo;
+      if (kind.value) m.media = { kind: kind.value, source: src.value.trim() };
+      else delete m.media;
+      changed();
+    };
+    kind.onchange = sync;
+    src.oninput = sync;
+    return el("div", { class: "field" }, el("label", { text: "Медиа-вложение (опционально)" }), el("div", { class: "row" }, kind, src));
+  }
+
+  // Reusable Button Rows Editor
+  function rowsEditor(rows, changed) {
+    const box = el("div", { class: "btn-rows" });
+    const blank = () => ({ label: "", do: "screen" });
+    const draw = () => {
+      box.replaceChildren();
+      const view = appCtx.getView() || {};
+      const menu = appCtx.getMenu();
+      const doings = view.doings || [];
+      const tariffs = view.tariffs || [];
+      if (!rows.length) box.append(el("p", { class: "empty small", text: "Кнопок пока нет." }));
+      rows.forEach((row, ri) => {
+        const cards = el("div", { class: "btn-row-cards" });
+        row.forEach((b, bi) => {
+          const label = el("input", { type: "text", maxlength: "40", placeholder: "Надпись кнопки", value: b.label || "" });
+          const what = el("select");
+          for (const d of doings) what.append(el("option", { value: d.key, text: d.name }));
+          what.value = b.do || "menu";
+
+          const to = el("select");
+          const fillTo = () => {
+            to.replaceChildren(el("option", { value: "", text: "— выберите раздел —" }));
+            for (const s of (menu && menu.screens) || []) to.append(el("option", { value: s.id, text: s.name || s.id }));
+            to.value = b.to || "";
+          };
+          fillTo();
+
+          const url = el("input", { type: "text", spellcheck: "false", placeholder: "https://… или {link}", value: b.url || "" });
+          const status = el("select");
+          for (const [val, txt] of [["", "Любой статус"], ["none", "Без подписки"], ["active", "Активная"], ["expired", "Истёкшая"], ["disabled", "Отключена"]]) {
+            status.append(el("option", { value: val, text: txt }));
+          }
+          status.value = b.status || "";
+
+          const style = el("select");
+          for (const s of view.styles || ["", "primary", "success", "danger"]) style.append(el("option", { value: s, text: STYLE_NAMES[s] || s }));
+          style.value = b.style || "";
+
+          const sync = (notify = true) => {
+            b.label = label.value;
+            b.do = what.value;
+            if (status.value) b.status = status.value; else delete b.status;
+            if (style.value) b.style = style.value; else delete b.style;
+            if (b.do === "screen" && to.value) b.to = to.value; else delete b.to;
+            if (b.do === "url" && url.value.trim()) b.url = url.value.trim(); else delete b.url;
+            to.hidden = b.do !== "screen";
+            url.hidden = b.do !== "url";
+            label.classList.toggle("invalid", !b.label.trim());
+            to.classList.toggle("invalid", b.do === "screen" && !b.to);
+            url.classList.toggle("invalid", b.do === "url" && b.url !== "{link}" && !/^(https|tg):\/\/\S+$/.test(b.url || ""));
+            if (notify) changed();
+          };
+
+          const iconField = emojiInput(b.icon || "", (id) => {
+            if (id) b.icon = id; else delete b.icon;
+            changed();
+          }, "Иконка (ID)");
+
+          const tariffWrap = el("details", {},
+            el("summary", { class: "small muted", text: "Тарифы: " + ((b.tariffs && b.tariffs.length) ? b.tariffs.join(", ") : "все") }),
+            el("div", { class: "gap-top-sm" }, tariffChips(b.tariffs || [], tariffs, (sel) => {
+              if (sel.length) b.tariffs = sel; else delete b.tariffs;
+              tariffWrap.querySelector("summary").textContent = "Тарифы: " + (sel.length ? sel.join(", ") : "все");
+              changed();
+            })));
+
+          label.oninput = () => sync();
+          url.oninput = () => sync();
+          what.onchange = () => sync();
+          to.onchange = () => sync();
+          to.onfocus = () => { const cur = to.value; fillTo(); to.value = cur; };
+          status.onchange = () => sync();
+          style.onchange = () => sync();
+
+          const delBtn = el("button", {
+            type: "button", class: "btn tiny danger", title: "Удалить кнопку", text: "×",
+            onclick: () => { row.splice(bi, 1); if (!row.length) rows.splice(ri, 1); draw(); changed(); },
+          });
+
+          cards.append(el("div", { class: "btn-card" },
+            el("div", { class: "row" }, label, delBtn),
+            what, to, url,
+            el("div", { class: "row" }, status, style),
+            iconField,
+            tariffWrap));
+          sync(false);
+        });
+
+        const tools = el("div", { class: "row wrap" },
+          row.length < 3 ? el("button", { type: "button", class: "btn tiny", text: "+ Кнопка в ряд", onclick: () => { row.push(blank()); draw(); changed(); } }) : null,
+          ri > 0 ? el("button", { type: "button", class: "btn tiny", text: "↑ Выше", onclick: () => { rows.splice(ri - 1, 0, rows.splice(ri, 1)[0]); draw(); changed(); } }) : null,
+          ri < rows.length - 1 ? el("button", { type: "button", class: "btn tiny", text: "↓ Ниже", onclick: () => { rows.splice(ri + 1, 0, rows.splice(ri, 1)[0]); draw(); changed(); } }) : null);
+        box.append(el("div", { class: "btn-row-wrap" }, cards, tools));
+      });
+      if (rows.length < 10) {
+        box.append(el("button", { type: "button", class: "btn small", text: "+ Добавить ряд кнопок", onclick: () => { rows.push([blank()]); draw(); changed(); } }));
+      }
+    };
+    draw();
+    return box;
+  }
+
+  // Reusable Telegram Preview Bubble (with optional interactive navigation & status/tariff filter)
+  function tgPreview({ text, rows, media, sim, onNavigate, extraRows }) {
+    const bubble = el("div", { class: "tg-bubble" });
+    if (media) bubble.append(el("div", { class: "tg-media-tag", text: "📎 " + (MEDIA_NAMES[media.kind] || "Медиа") }));
+    const body = el("div", { class: "tg-text" });
+    const sampleVars = sim && sim.sample ? {
+      brand: "MyVPN",
+      first_name: "Алексей",
+      name: "alex_main",
+      tariff: sim.tariff || "Standard",
+      state: sim.status === "expired" ? "⛔️ Подписка закончилась" : "✅ Работает",
+      term: sim.status === "expired" ? "истекла" : "до 12 янв 2027 · осталось 30 дней",
+      until: "12 янв 2027",
+      days: "30 дней",
+      traffic: "12,4 ГБ, без лимита",
+      devices: "2 из 5",
+      link: "https://sub.example/demo-token",
+      tg_id: "123456789",
+    } : null;
+    body.innerHTML = renderMarkdown(text || "", sampleVars);
+    bubble.append(body);
+
+    const lib = appCtx.getLibrary() || [];
+    const iconChar = (id) => {
+      const found = lib.find((x) => x.id === id);
+      return found && found.char ? found.char : "◆";
+    };
+
+    const kb = el("div", { class: "tg-kb" });
+    const allRows = [...(rows || []), ...(extraRows || [])];
+    for (const r of allRows) {
+      const line = el("div", { class: "tg-kb-row" });
+      for (const b of r) {
+        if (sim && sim.status) {
+          if (b.status && b.status !== sim.status) continue;
+          if (sim.status === "none" && ["sub", "devices", "connect", "copy", "qr", "renew", "traffic", "subs"].includes(b.do)) continue;
+          if (b.tariffs && b.tariffs.length && sim.tariff && !b.tariffs.includes(sim.tariff)) continue;
+        }
+        const clickable = Boolean(onNavigate && b.do === "screen" && b.to);
+        const btn = el("button", {
+          type: "button",
+          class: "tg-btn " + (b.style || "") + (clickable ? " clickable" : ""),
+          title: clickable ? "Нажмите, чтобы перейти в раздел «" + b.to + "»" : (b.do || ""),
+          onclick: clickable ? () => onNavigate(b.to) : null,
+        }, b.icon ? el("span", { class: "tg-icon-dot", text: iconChar(b.icon) }) : null, b.label || "…");
+        line.append(btn);
+      }
+      if (line.childElementCount) kb.append(line);
+    }
+    return el("div", {}, bubble, kb.childElementCount ? kb : null);
+  }
+
+  // Reusable Message Editor (used by Notifications, Broadcasts, and Hooks)
+  function messageEditor(m, changed, varKeys) {
+    m.rows = m.rows || [];
+    const ta = el("textarea", { rows: "5", spellcheck: "false", placeholder: "Введите текст сообщения…" });
+    ta.value = m.text || "";
+    const counter = el("small", { class: "muted" });
+    const pv = el("div", { class: "tg-frame" });
+
+    const redraw = () => {
+      const med = attachment(m);
+      const max = med ? 1000 : 4000;
+      const len = (m.text || "").length;
+      counter.textContent = len + " / " + max;
+      counter.style.color = len > max ? "var(--bad)" : "";
+      pv.replaceChildren(
+        el("div", { class: "muted small", style: "margin-bottom:8px", text: "Предпросмотр в Telegram" }),
+        tgPreview({ text: m.text, rows: m.rows, media: med }),
+      );
+    };
+
+    const edit = () => { redraw(); changed(); };
+    ta.addEventListener("input", () => { m.text = ta.value; edit(); });
+
+    const testBtn = el("button", { type: "button", class: "btn small", text: "Отправить себе" });
+    const testStatus = el("small", { class: "muted" });
+    testBtn.onclick = async () => {
+      const chat = Number(appCtx.getTestChat());
+      if (!chat) {
+        testStatus.textContent = "Укажите свой Telegram ID во вкладке «Настройки и диагностика».";
+        return;
+      }
+      testBtn.disabled = true;
+      testStatus.textContent = "Отправляю…";
+      const r = await rpc("POST", "/test", { chat, message: m }, 40000);
+      testBtn.disabled = false;
+      testStatus.textContent = r.status === 200 ? "✅ Отправлено в Telegram." : failText(r);
+    };
+
+    const keys = varKeys || ((appCtx.getView()?.vars) || []).map((v) => v.key);
+    redraw();
+
+    return el("div", { class: "editor-split" },
+      el("div", { class: "stack" },
+        el("div", { class: "field" },
+          el("div", { class: "row between" }, el("label", { text: "Текст сообщения" }), counter),
+          markdownToolbar(ta, keys, () => { m.text = ta.value; edit(); }),
+          ta),
+        mediaEditor(m, edit),
+        el("div", { class: "field" }, el("label", { text: "Кнопки под сообщением" }), rowsEditor(m.rows, edit)),
+        el("div", { class: "row wrap" }, testBtn, testStatus)),
+      pv);
+  }
+
+  function statsText(key) {
+    const c = (appCtx.getView()?.stats || {})[key];
+    if (!c || (!c.sent && !c.presses)) return "";
+    let s = "отправлено: " + c.sent;
+    if (c.unique_presses || c.presses) {
+      s += " · уник. кликов: " + (c.unique_presses || 0) + " (всего " + (c.presses || 0) + ")";
+    }
+    return s;
+  }
+
+  return {
+    $, clone, newID, el, rpc, failText, ago, fmtTime, showError, toast, ask,
+    STYLE_NAMES, MEDIA_NAMES, EMOJI_ID_RE,
+    renderMarkdown, bindApp, tariffChips, emojiInput, markdownToolbar,
+    attachment, mediaEditor, rowsEditor, tgPreview, messageEditor, statsText,
+  };
+})();

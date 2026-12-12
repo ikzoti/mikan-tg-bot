@@ -1,0 +1,242 @@
+package tgbot
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"mikanbot/internal/billing"
+	"mikanbot/internal/db"
+	"mikanbot/internal/domain"
+	"mikanbot/internal/guard"
+	"mikanbot/internal/plus"
+	"mikanbot/internal/plus/plustest"
+	"mikanbot/internal/tgate"
+)
+
+type stubShop struct{}
+
+func (stubShop) Config(context.Context) billing.Config                                             { return billing.Config{} }
+func (stubShop) Offers(context.Context) ([]billing.Offer, billing.Available, error)               { return nil, billing.Available{}, nil }
+func (stubShop) AddonName(context.Context, string, string) string                                  { return "" }
+func (stubShop) Invoice(context.Context, billing.InvoiceRequest) (db.Payment, error)              { return db.Payment{}, nil }
+func (stubShop) PackageOffers(context.Context, int64) ([]billing.PackageOffer, billing.Available, error) {
+	return nil, billing.Available{}, nil
+}
+func (stubShop) PackageInvoice(context.Context, billing.PackageRequest) (db.Payment, error) {
+	return db.Payment{}, nil
+}
+func (stubShop) TrialTariff(context.Context) (db.Tariff, bool)                             { return db.Tariff{}, false }
+func (stubShop) TrialOpen(context.Context, int64) bool                                     { return false }
+func (stubShop) TrialAllowed(context.Context, int64) bool                                  { return false }
+func (stubShop) Trial(context.Context, int64) (db.User, error)                             { return db.User{}, nil }
+func (stubShop) TrialOffer(context.Context, int64) (billing.TrialOffer, billing.Available, bool) {
+	return billing.TrialOffer{}, billing.Available{}, false
+}
+func (stubShop) TrialInvoice(context.Context, int64, string) (db.Payment, error) { return db.Payment{}, nil }
+func (stubShop) FreeOffer(context.Context, int64) (billing.FreeOffer, bool)      { return billing.FreeOffer{}, false }
+func (stubShop) FreePlan(context.Context, int64) (db.User, error)                { return db.User{}, nil }
+
+type stubBackend struct {
+	addrCalls atomic.Int64
+	linkCalls atomic.Int64
+}
+
+func (s *stubBackend) Config(context.Context) Config                          { return Default("ru") }
+func (s *stubBackend) Brand(context.Context) string                           { return "TestVPN" }
+func (s *stubBackend) SupportURL(context.Context) string                      { return "https://t.me/support" }
+func (s *stubBackend) SubURL(context.Context, db.User) string                 { return "https://sub.example/abc" }
+func (s *stubBackend) MiniAppURL(context.Context) string                      { return "" }
+func (s *stubBackend) Member(context.Context, string, int64, bool) (bool, error) { return true, nil }
+func (s *stubBackend) Context(context.Context, int64) (Account, error)        { return Account{}, nil }
+func (s *stubBackend) Chat(context.Context, int64) (db.TgChat, error)         { return db.TgChat{}, nil }
+func (s *stubBackend) SetMenu(context.Context, int64, int64) error            { return nil }
+func (s *stubBackend) SetCurrent(context.Context, int64, int64) error         { return nil }
+func (s *stubBackend) UserOfCode(context.Context, string) (int64, error) {
+	s.linkCalls.Add(1)
+	return 0, tgate.ErrLinkInvalid
+}
+func (s *stubBackend) UserOfAddress(context.Context, string) (int64, bool) {
+	s.addrCalls.Add(1)
+	return 0, false
+}
+func (s *stubBackend) Link(context.Context, int64, int64) (Linked, error) { return Linked{}, nil }
+func (s *stubBackend) Owner(context.Context, int64) (int64, error)        { return 0, nil }
+func (s *stubBackend) Transfer(context.Context, int64, int64) error       { return nil }
+func (s *stubBackend) Unlink(context.Context, int64) error                { return nil }
+func (s *stubBackend) User(context.Context, int64) (db.User, error)       { return db.User{}, nil }
+func (s *stubBackend) GrantsLeft(context.Context, int64, time.Time) (domain.GrantsLeft, error) {
+	return domain.GrantsLeft{}, nil
+}
+func (s *stubBackend) Pools(context.Context, int64, time.Time) ([]Pool, error)     { return nil, nil }
+func (s *stubBackend) DeviceBinding(context.Context) bool                           { return false }
+func (s *stubBackend) DeviceCount(context.Context, int64) (int64, error)            { return 0, nil }
+func (s *stubBackend) Devices(context.Context, int64) ([]db.BoundDevice, error)     { return nil, nil }
+func (s *stubBackend) DeviceTraffic(context.Context, int64) (map[int64]int64, error) { return nil, nil }
+func (s *stubBackend) UnbindState(context.Context, int64) (domain.UnbindState, error) {
+	return domain.UnbindState{}, nil
+}
+func (s *stubBackend) Unbind(context.Context, int64, int64) error { return nil }
+func (s *stubBackend) ReissueState(context.Context, int64) (domain.ReissueState, error) {
+	return domain.ReissueState{}, nil
+}
+func (s *stubBackend) Reissue(context.Context, int64) error             { return nil }
+func (s *stubBackend) Shop() Shop                                       { return stubShop{} }
+func (s *stubBackend) Tariff(context.Context, int64) (db.Tariff, error) { return db.Tariff{}, nil }
+
+func fakeTGServer(t *testing.T, onSend func()) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if onSend != nil && r.URL.Path == "/bottok/sendMessage" {
+			onSend()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/bottok/getMe" {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"Bot"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":10}}`))
+	}))
+}
+
+func TestBotIgnoresGroupChatsAndThrottlesLinkBruteforce(t *testing.T) {
+	var sent atomic.Int64
+	tgSrv := fakeTGServer(t, func() { sent.Add(1) })
+	defer tgSrv.Close()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient(tgSrv.URL, "tok", nil)
+	out := tgate.NewOutbox(client, tgate.DefaultLimits, time.Now, func(int64) {}, func(error) {})
+	be := &stubBackend{}
+	g := guard.New(guard.Config{Enabled: true, MsgRate: 100, MsgBurst: 50, LinkMaxAttempts: 2, LinkWindowMin: 10}, time.Now)
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: be, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now, Guard: g})
+
+	// 1. Group chat message must be dropped before touching backend.
+	bot.Update(context.Background(), tgate.Update{
+		Message: &tgate.Message{
+			MessageID: 1,
+			Chat:      tgate.Chat{ID: -10012345, Type: "supergroup"},
+			From:      &tgate.User{ID: 77, FirstName: "Bob"},
+			Text:      "/start secretcode",
+		},
+	})
+	if m := g.Snapshot(); m.DroppedNonPrivate != 1 {
+		t.Fatalf("DroppedNonPrivate = %d, want 1", m.DroppedNonPrivate)
+	}
+	if be.linkCalls.Load() != 0 {
+		t.Fatalf("group message should not invoke UserOfCode")
+	}
+
+	// 2. Private chat link brute-force should stop after 2 attempts.
+	for i := range 5 {
+		bot.Update(context.Background(), tgate.Update{
+			Message: &tgate.Message{
+				MessageID: int64(i + 2),
+				Chat:      tgate.Chat{ID: 77, Type: "private"},
+				From:      &tgate.User{ID: 77, FirstName: "Bob"},
+				Text:      "/start guess" + string(rune('a'+i)),
+			},
+		})
+	}
+	if be.linkCalls.Load() != 2 {
+		t.Fatalf("linkCalls = %d, want 2 (anti-bruteforce)", be.linkCalls.Load())
+	}
+	if g.Snapshot().LinkThrottled != 3 {
+		t.Fatalf("LinkThrottled = %d, want 3", g.Snapshot().LinkThrottled)
+	}
+	wg.Wait()
+}
+
+func TestBroadcastTariffFilterAndInstantCancel(t *testing.T) {
+	var sent atomic.Int64
+	tgSrv := fakeTGServer(t, func() {
+		sent.Add(1)
+		time.Sleep(15 * time.Millisecond)
+	})
+	defer tgSrv.Close()
+
+	_, kvSrv := plustest.NewKV("tok")
+	defer kvSrv.Close()
+	kv := plus.NewKV(kvSrv.URL+"/panel/v2", "tok", nil)
+
+	// Fake users endpoint returning Pro and Basic subscribers.
+	userSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var subs []plus.Sub
+		for i := int64(1); i <= 40; i++ {
+			tg := 1000 + i
+			tariff := "Basic"
+			if i%2 == 0 {
+				tariff = "Pro"
+			}
+			subs = append(subs, plus.Sub{ID: i, Name: "u", State: "active", TariffName: tariff, TgID: &tg})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"users": subs, "next": nil})
+	}))
+	defer userSrv.Close()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient(tgSrv.URL, "tok", nil)
+	lim := tgate.Limits{Total: 100, Bulk: 20, PerChat: 10, Burst: 10, Workers: 2, MaxTries: 2}
+	out := tgate.NewOutbox(client, lim, time.Now, func(int64) {}, func(error) {})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go out.Run(ctx)
+
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: &stubBackend{}, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now, KV: kv})
+	set := plus.NewStore(kv, log)
+	bot.Plus(set, log)
+
+	chats := plus.NewChats(kv, log, time.Now)
+	_ = chats.Load(ctx)
+	users := plus.NewUsers(userSrv.URL, "tok", log)
+	if err := users.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	bcasts := plus.NewBroadcasts(kv)
+	stats := plus.NewStats(kv, log, time.Now)
+	bot.PlusExtras(Extras{
+		Menu:       plus.NewMenu(kv, log),
+		Auto:       plus.NewAuto(kv, log, time.Now),
+		Chats:      chats,
+		Users:      users,
+		Broadcasts: bcasts,
+		Stats:      stats,
+	})
+
+	// Tariff filter must select exactly 20 Pro users out of 40.
+	est, err := bot.AudienceEstimate("active", []string{"Pro"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if est != 20 {
+		t.Fatalf("AudienceEstimate(active, [Pro]) = %d, want 20", est)
+	}
+
+	// Start broadcast and cancel almost immediately — purged bulk jobs must prevent sending all 20.
+	go bot.BroadcastRun(ctx)
+	_, err = bot.StartBroadcast(ctx, plus.Broadcast{
+		Audience: "active",
+		Tariffs:  []string{"Pro"},
+		Message:  plus.Message{Text: "Promo for Pro!"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := bot.CancelBroadcast(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if got := sent.Load(); got >= 20 {
+		t.Fatalf("instant cancel failed: sent %d of 20 messages", got)
+	}
+}

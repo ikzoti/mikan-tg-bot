@@ -1,0 +1,391 @@
+package tgbot
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"html"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"mikanbot/internal/plus"
+)
+
+type compiledEmoji struct {
+	src  *plus.Settings
+	keys []string
+	ids  map[string]string
+}
+
+type ext struct {
+	set *plus.Store
+	log *slog.Logger
+
+	mu      sync.Mutex
+	lc      *lookCtx
+	loading bool
+	refused time.Time
+	refuse  string
+
+	texts     *words
+	textsOf   *plus.Settings
+	textsBase *words
+	emoji     *compiledEmoji
+
+	e        Extras
+	auto     autoState
+	bc       bcast
+	answered answerSet
+}
+
+func (b *Bot) Plus(set *plus.Store, log *slog.Logger) {
+	b.x = &ext{set: set, log: log}
+	b.d.Client.Decorate(b.dress, b.x.onRefused)
+	setWordsHook(b.x.words)
+	set.Check(CheckTexts)
+	set.OnChange(func(s *plus.Settings) {
+		if b.d.Guard != nil {
+			b.d.Guard.UpdateConfig(s.Guard)
+		}
+	})
+}
+
+func (b *Bot) LastRefused() (string, time.Time) {
+	if b.x == nil {
+		return "", time.Time{}
+	}
+	b.x.mu.Lock()
+	defer b.x.mu.Unlock()
+	return b.x.refuse, b.x.refused
+}
+
+func (x *ext) onRefused(method string, err error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if time.Since(x.refused) > time.Minute {
+		x.log.Warn("telegram refused custom look, sent plain fallback", "method", method, "err", err)
+	}
+	x.refused, x.refuse = time.Now(), err.Error()
+}
+
+type lookCtx struct {
+	at      time.Time
+	w       *words
+	urls    map[string]string
+	support string
+}
+
+const lookCtxTTL = 30 * time.Second
+
+func (b *Bot) lookContext() *lookCtx {
+	x := b.x
+	x.mu.Lock()
+	lc, stale := x.lc, x.lc == nil || time.Since(x.lc.at) > lookCtxTTL
+	if lc != nil && stale && !x.loading {
+		x.loading = true
+		go func() {
+			next := b.readLookCtx()
+			x.mu.Lock()
+			x.lc, x.loading = next, false
+			x.mu.Unlock()
+		}()
+	}
+	x.mu.Unlock()
+	if lc == nil {
+		lc = b.readLookCtx()
+		x.mu.Lock()
+		x.lc = lc
+		x.mu.Unlock()
+	}
+	return lc
+}
+
+func (b *Bot) readLookCtx() *lookCtx {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cfg := b.config(ctx)
+	lc := &lookCtx{at: time.Now(), w: wordsFor(cfg.Lang), urls: map[string]string{}, support: b.supportURL(ctx)}
+	for _, mb := range cfg.Buttons {
+		if mb.Action == "url" && mb.URL != "" {
+			lc.urls[mb.URL] = mb.ID
+		}
+	}
+	return lc
+}
+
+func (x *ext) compiledEmoji(set *plus.Settings) *compiledEmoji {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.emoji != nil && x.emoji.src == set {
+		return x.emoji
+	}
+	ids := make(map[string]string, len(set.Look.Emoji))
+	keys := make([]string, 0, len(set.Look.Emoji))
+	for raw, id := range set.Look.Emoji {
+		k := strings.TrimSuffix(raw, "\uFE0F")
+		if k == "" || id == "" {
+			continue
+		}
+		if _, dup := ids[k]; !dup {
+			keys = append(keys, k)
+		}
+		ids[k] = id
+	}
+	slices.SortFunc(keys, func(a, b string) int { return len(b) - len(a) })
+	ce := &compiledEmoji{src: set, keys: keys, ids: ids}
+	x.emoji = ce
+	return ce
+}
+
+var dressed = map[string]bool{
+	"sendMessage": true, "editMessageText": true, "editMessageReplyMarkup": true,
+	"sendPhoto": true, "editMessageCaption": true, "sendDocument": true, "sendAnimation": true, "sendVideo": true,
+}
+
+func (b *Bot) dress(method string, body []byte) ([]byte, bool) {
+	if b.x == nil || !dressed[method] {
+		return nil, false
+	}
+	set := b.x.set.Get()
+	if !set.Look.On {
+		return nil, false
+	}
+	var in map[string]any
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if dec.Decode(&in) != nil {
+		return nil, false
+	}
+	changed := false
+	if rm, ok := in["reply_markup"].(map[string]any); ok && len(set.Look.Icons) > 0 {
+		lc := b.lookContext()
+		rows, _ := rm["inline_keyboard"].([]any)
+		for _, r := range rows {
+			row, _ := r.([]any)
+			for _, x := range row {
+				if btn, ok := x.(map[string]any); ok && dressButton(btn, lc.key(btn), set) {
+					changed = true
+				}
+			}
+		}
+	}
+	if pm, _ := in["parse_mode"].(string); pm == "HTML" && len(set.Look.Emoji) > 0 {
+		ce := b.x.compiledEmoji(set)
+		for _, f := range []string{"text", "caption"} {
+			if t, ok := in[f].(string); ok {
+				if nt := emojifyCompiled(t, ce); nt != t {
+					in[f], changed = nt, true
+				}
+			}
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	out, err := json.Marshal(in)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+func dressButton(btn map[string]any, key string, set *plus.Settings) bool {
+	ic, ok := set.Look.Icons[key]
+	if key == "" || !ok {
+		return false
+	}
+	changed := false
+	_, ownIcon := btn["icon_custom_emoji_id"]
+	_, ownStyle := btn["style"]
+	if ownIcon {
+		ic.ID = ""
+	}
+	if ownStyle {
+		ic.Style = ""
+	}
+	if ic.ID != "" {
+		btn["icon_custom_emoji_id"] = ic.ID
+		changed = true
+		if set.Look.StripEmoji {
+			if t, _ := btn["text"].(string); t != "" {
+				if s := StripLeadingEmoji(t); s != "" && s != t {
+					btn["text"] = s
+				}
+			}
+		}
+	}
+	if ic.Style != "" {
+		btn["style"] = ic.Style
+		changed = true
+	}
+	return changed
+}
+
+var codeKeys = map[string]string{
+	"m": "home", "s": "sub", "d": "devices", "c": "connect", "r": "renew", "w": "subs",
+	"b": "buy", "tr": "trial", "fp": "free", "x": "traffic", "xu": "traffic", "xk": "package",
+	"rl": "newlink", "rm": "remove", "rd": "confirm", "rn": "confirm", "du": "confirm", "ta": "confirm",
+	"tx": "cancel", "dc": "device", "u": "subitem", "gc": "check",
+	"py": "pay", "pn": "pay", "tp": "pay", "xp": "pay",
+}
+
+func (lc *lookCtx) key(btn map[string]any) string {
+	text, _ := btn["text"].(string)
+	w := lc.w
+	switch text {
+	case w.back:
+		return "back"
+	case w.cancel, w.transferDeny:
+		return "cancel"
+	case w.channelJoin:
+		return "channel"
+	case w.channelCheck:
+		return "check"
+	}
+	if cb, ok := btn["callback_data"].(string); ok {
+		cb = strings.TrimPrefix(cb, freshCode+":")
+		if rest, ok := strings.CutPrefix(cb, taggedCode+":"); ok {
+			_, cb, _ = strings.Cut(rest, ":")
+		}
+		cmd, arg, _ := strings.Cut(cb, ":")
+		switch cmd {
+		case "p":
+			return "page:" + arg
+		case "t", "tn":
+			if strings.Contains(arg, ".") {
+				return "term"
+			}
+			return "tariff"
+		}
+		return codeKeys[cmd]
+	}
+	if u, ok := btn["url"].(string); ok {
+		switch {
+		case u == lc.support:
+			return "support"
+		case lc.urls[u] != "":
+			return "btn:" + lc.urls[u]
+		case strings.HasPrefix(text, strings.TrimSpace(strings.SplitN(w.payButton, "%", 2)[0])):
+			return "payurl"
+		}
+		return ""
+	}
+	if wa, ok := btn["web_app"].(map[string]any); ok {
+		if u, _ := wa["url"].(string); strings.HasSuffix(u, "#promocodes") {
+			return "promo"
+		}
+		return "app"
+	}
+	return ""
+}
+
+func StripLeadingEmoji(s string) string {
+	i := 0
+	for i < len(s) {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if !isEmojiPart(r) {
+			break
+		}
+		i += n
+	}
+	if i == 0 {
+		return s
+	}
+	rest := strings.TrimLeftFunc(s[i:], unicode.IsSpace)
+	if rest == "" {
+		return s
+	}
+	return rest
+}
+
+func isEmojiPart(r rune) bool {
+	switch {
+	case r == 0x200D, r == 0xFE0F, r == 0xFE0E, r == 0x20E3:
+		return true
+	case r >= 0x1F000 && r <= 0x1FAFF, r >= 0x2600 && r <= 0x27BF, r >= 0x2B00 && r <= 0x2BFF,
+		r >= 0x2300 && r <= 0x23FF, r >= 0x2190 && r <= 0x21FF, r >= 0x25A0 && r <= 0x25FF,
+		r >= 0xE0020 && r <= 0xE007F, r == 0x00A9, r == 0x00AE, r == 0x203C, r == 0x2049, r == 0x2122, r == 0x2139:
+		return true
+	}
+	return false
+}
+
+// Emojify replaces plain emojis outside HTML tags/code/tg-emoji with Telegram custom emojis.
+func Emojify(s string, m map[string]string) string {
+	if len(m) == 0 || s == "" {
+		return s
+	}
+	ids := make(map[string]string, len(m))
+	keys := make([]string, 0, len(m))
+	for raw, id := range m {
+		k := strings.TrimSuffix(raw, "\uFE0F")
+		if k == "" || id == "" {
+			continue
+		}
+		if _, dup := ids[k]; !dup {
+			keys = append(keys, k)
+		}
+		ids[k] = id
+	}
+	slices.SortFunc(keys, func(a, b string) int { return len(b) - len(a) })
+	return emojifyCompiled(s, &compiledEmoji{keys: keys, ids: ids})
+}
+
+func emojifyCompiled(s string, ce *compiledEmoji) string {
+	if ce == nil || len(ce.keys) == 0 || s == "" {
+		return s
+	}
+	var out strings.Builder
+	skip := 0
+	for i := 0; i < len(s); {
+		if s[i] == '<' {
+			j := strings.IndexByte(s[i:], '>')
+			if j < 0 {
+				out.WriteString(s[i:])
+				break
+			}
+			tag := s[i : i+j+1]
+			name := ""
+			if f := strings.Fields(strings.Trim(tag, "<>/")); len(f) > 0 {
+				name = strings.ToLower(f[0])
+			}
+			if name == "code" || name == "pre" || name == "tg-emoji" {
+				if strings.HasPrefix(tag, "</") {
+					skip = max(0, skip-1)
+				} else if !strings.HasSuffix(tag, "/>") {
+					skip++
+				}
+			}
+			out.WriteString(tag)
+			i += j + 1
+			continue
+		}
+		if skip == 0 {
+			matched := false
+			for _, k := range ce.keys {
+				if strings.HasPrefix(s[i:], k) {
+					content := k
+					if strings.HasPrefix(s[i+len(k):], "\uFE0F") {
+						content += "\uFE0F"
+					}
+					out.WriteString(`<tg-emoji emoji-id="` + html.EscapeString(ce.ids[k]) + `">` + content + `</tg-emoji>`)
+					i += len(content)
+					matched = true
+					break
+				}
+			}
+			if matched {
+				continue
+			}
+		}
+		_, n := utf8.DecodeRuneInString(s[i:])
+		out.WriteString(s[i : i+n])
+		i += n
+	}
+	return out.String()
+}

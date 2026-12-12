@@ -1,0 +1,134 @@
+package plus
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const settingsKey = "settings"
+const refreshEvery = 30 * time.Second
+
+// Store keeps Settings in Panel KV and caches the current version in memory.
+type Store struct {
+	kv  *KV
+	log *slog.Logger
+
+	cur      atomic.Pointer[Settings]
+	loaded   atomic.Bool
+	save     sync.Mutex
+	check    func(*Settings) error
+	onChange func(*Settings)
+}
+
+func (s *Store) Check(f func(*Settings) error) { s.check = f }
+func (s *Store) OnChange(f func(*Settings))    { s.onChange = f }
+
+func NewStore(kv *KV, log *slog.Logger) *Store {
+	s := &Store{kv: kv, log: log}
+	d := Default()
+	s.cur.Store(&d)
+	return s
+}
+
+func (s *Store) Get() *Settings { return s.cur.Load() }
+func (s *Store) Loaded() bool   { return s.loaded.Load() }
+
+func (s *Store) Load(ctx context.Context) error {
+	s.save.Lock()
+	defer s.save.Unlock()
+	b, _, err := s.kv.Get(ctx, settingsKey)
+	if errors.Is(err, ErrNotFound) {
+		d := Default()
+		s.cur.Store(&d)
+		s.loaded.Store(true)
+		if s.onChange != nil {
+			s.onChange(&d)
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var next Settings
+	if err := json.Unmarshal(b, &next); err != nil {
+		return err
+	}
+	next.Normalize()
+	s.cur.Store(&next)
+	s.loaded.Store(true)
+	if s.onChange != nil {
+		s.onChange(&next)
+	}
+	return nil
+}
+
+func (s *Store) Run(ctx context.Context) {
+	told := false
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	for {
+		if err := s.Load(ctx); err != nil && ctx.Err() == nil {
+			if !told {
+				s.log.Warn("settings: read", "err", err)
+				told = true
+			}
+		} else {
+			told = false
+		}
+		wait := refreshEvery
+		if !s.loaded.Load() {
+			wait = 3 * time.Second
+		}
+		timer.Reset(wait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *Store) Save(ctx context.Context, next Settings) (*Settings, error) {
+	s.save.Lock()
+	defer s.save.Unlock()
+	next.Normalize()
+	if err := next.Valid(); err != nil {
+		return nil, err
+	}
+	if s.check != nil {
+		if err := s.check(&next); err != nil {
+			return nil, err
+		}
+	}
+	next.Saved = time.Now().Unix()
+	b, err := json.Marshal(next)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > 64<<10 {
+		return nil, &FieldError{"", "настройки превысили лимит KV панели (64 КБ)"}
+	}
+	if _, err := s.kv.Put(ctx, settingsKey, b, 0, 0); err != nil {
+		return nil, err
+	}
+	s.cur.Store(&next)
+	s.loaded.Store(true)
+	if s.onChange != nil {
+		s.onChange(&next)
+	}
+	return &next, nil
+}
+
+func (s *Store) Use(next Settings) {
+	next.Normalize()
+	s.cur.Store(&next)
+	s.loaded.Store(true)
+	if s.onChange != nil {
+		s.onChange(&next)
+	}
+}

@@ -1,0 +1,17 @@
+{
+  "id": "mikan-tg-bot",
+  "name": {
+    "ru": "Telegram-бот подписчиков",
+    "en": "Telegram Subscribers Bot"
+  },
+  "description": {
+    "ru": "Конструктор меню с интерактивным превью, сегментированные рассылки, автосообщения, вебхуки с очередью повторов (DLQ) и встроенная защита от флуда для панели mikan.",
+    "en": "Visual menu builder with interactive preview, tariff-segmented broadcasts, automations, reliable webhooks with DLQ, and built-in anti-abuse protection for mikan."
+  },
+  "protocol": 2,
+  "kind": "bot",
+  "mode": "http",
+  "permissions": ["bot", "users:read", "users:write", "billing:invoice", "kv", "ui"],
+  "resources": {"mem_mb": 256},
+  "min_panel": "0.5.3.1"
+}

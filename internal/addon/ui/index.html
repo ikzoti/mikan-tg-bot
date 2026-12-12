@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Telegram-бот подписчиков</title>
+<link rel="stylesheet" href="style.css">
+<script src="core.js" defer></script>
+<script src="menu.js" defer></script>
+<script src="notify.js" defer></script>
+<script src="broadcast.js" defer></script>
+<script src="look.js" defer></script>
+<script src="settings.js" defer></script>
+</head>
+<body>
+<main id="app" aria-busy="true">
+  <header class="topbar">
+    <div class="topbar-title">
+      <h1>Telegram-бот подписчиков</h1>
+      <p class="sub">Конструктор меню, уведомления, сегментированные рассылки, защита от флуда и диагностика вебхуков.</p>
+    </div>
+    <div class="topbar-right">
+      <span id="state-pill" class="pill">Загрузка…</span>
+    </div>
+  </header>
+
+  <div id="error" class="banner bad" hidden></div>
+  <div id="holder-banner" class="banner warn" hidden>
+    <b>Бот сейчас у другого аддона.</b> В разделе «Аддоны» панели Mikan нажмите у этого аддона <b>«Отдать бота»</b> — после этого бот начнёт отвечать в Telegram и отправлять уведомления.
+  </div>
+  <div id="setup-banner" class="banner warn banner-row" hidden>
+    <div>
+      <b>Требуется подключение к API панели</b>
+      <p>Укажите адрес API (<code>/api/v1</code>) и ключ SDK во вкладке «Настройки и диагностика», чтобы бот заработал.</p>
+    </div>
+    <button type="button" class="btn small primary" id="goto-settings">Настроить</button>
+  </div>
+  <div id="refused-banner" class="banner warn" hidden></div>
+
+  <nav class="tabs" role="tablist" aria-label="Разделы">
+    <button type="button" role="tab" data-tab="menu" aria-selected="true">Меню</button>
+    <button type="button" role="tab" data-tab="notify" aria-selected="false">Уведомления</button>
+    <button type="button" role="tab" data-tab="broadcast" aria-selected="false">Рассылка</button>
+    <button type="button" role="tab" data-tab="look" aria-selected="false">Оформление и тексты</button>
+    <button type="button" role="tab" data-tab="settings" aria-selected="false">Настройки и диагностика</button>
+  </nav>
+
+  <!-- TAB 1: MENU -->
+  <section class="tab-panel" data-panel="menu">
+    <div class="card">
+      <div class="row between wrap">
+        <div>
+          <h2>Конструктор меню</h2>
+          <p class="hint">Соберите экраны и кнопки бота. В предпросмотре можно нажимать кнопки и проверять переходы для разных статусов и тарифов.</p>
+        </div>
+        <div class="row wrap">
+          <button type="button" class="btn small" id="menu-starter" disabled>Загрузить стартовый шаблон</button>
+          <label class="switch"><input type="checkbox" id="menu-on" disabled><span>Включить своё меню</span></label>
+        </div>
+      </div>
+      <div class="grid-3 gap-top">
+        <div class="field">
+          <label for="menu-main">Главное меню (есть подписка)</label>
+          <select id="menu-main" disabled></select>
+        </div>
+        <div class="field">
+          <label for="menu-expired">Истёкшая подписка (опционально)</label>
+          <select id="menu-expired" disabled></select>
+        </div>
+        <div class="field">
+          <label for="menu-welcome">Первый экран (без подписки)</label>
+          <select id="menu-welcome" disabled></select>
+        </div>
+      </div>
+    </div>
+
+    <div class="menu-workspace gap-top">
+      <aside class="card menu-sidebar">
+        <div class="row between">
+          <h3>Разделы и карта</h3>
+          <button type="button" class="btn small primary" id="screen-add" disabled>+ Раздел</button>
+        </div>
+        <div id="menu-health" class="gap-top-sm"></div>
+        <div id="screen-list" class="screen-list gap-top-sm">
+          <p class="empty">Загрузка…</p>
+        </div>
+      </aside>
+      <div class="menu-editor-wrap" id="screen-editor">
+        <div class="card"><p class="empty">Выберите раздел слева или создайте новый.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: NOTIFICATIONS -->
+  <section class="tab-panel" data-panel="notify" hidden>
+    <div class="subtabs" role="tablist" aria-label="Типы уведомлений">
+      <button type="button" class="subtab active" data-subtab="builtins">Системные сообщения</button>
+      <button type="button" class="subtab" data-subtab="rules">Автоцепочки по времени</button>
+      <button type="button" class="subtab" data-subtab="hooks">Вебхуки Mikan</button>
+    </div>
+
+    <div class="subpanel" data-subpanel="builtins">
+      <div class="card">
+        <h2>Системные сообщения бота</h2>
+        <p class="hint">Сообщения об оплате, продлении, возврате, сроке и трафике. Можно оставить стандартный текст панели, заменить своим (с медиа и кнопками) или выключить.</p>
+        <div id="builtins-list" class="cards gap-top"></div>
+      </div>
+    </div>
+
+    <div class="subpanel" data-subpanel="rules" hidden>
+      <div class="card">
+        <div class="row between wrap">
+          <div>
+            <h2>Автоцепочки по времени</h2>
+            <p class="hint">Отправляются автоматически после /start, при отсутствии подписки, после оплаты, а также до или после окончания подписки. Ночью (22:00–9:00 МСК) приходят без звука, если включено в панели.</p>
+          </div>
+          <button type="button" class="btn primary small" id="rule-add" disabled>+ Автосообщение</button>
+        </div>
+        <div id="rules-list" class="cards gap-top"></div>
+      </div>
+    </div>
+
+    <div class="subpanel" data-subpanel="hooks" hidden>
+      <div id="hooks-warn" class="banner warn" hidden>
+        Секрет входящего вебхука ещё не задан — сохраните <code>whsec_…</code> во вкладке «Настройки и диагностика».
+      </div>
+      <div class="card">
+        <h2>Реакции на события вебхуков Mikan</h2>
+        <p class="hint">Отправка уведомлений подписчику или в заданный чат администратора (например, для <code>node.down</code>, <code>node.up</code>, <code>payment.refunded</code>). Все события проходят через надёжную очередь с повторами и DLQ.</p>
+        <div id="hooks-list" class="cards gap-top"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: BROADCAST -->
+  <section class="tab-panel" data-panel="broadcast" hidden>
+    <div class="card">
+      <div class="row between wrap">
+        <div>
+          <h2>Рассылка подписчикам и чатам</h2>
+          <p class="hint">Доходит до всех, кто запускал бота (не только до активных подписок). <span id="chats-summary"></span></p>
+        </div>
+        <button type="button" class="btn small" id="bc-refresh">Обновить</button>
+      </div>
+      <div id="bc-error" class="banner bad gap-top-sm" hidden></div>
+      <div id="bc-job" class="gap-top-sm"></div>
+      <div id="bc-busy" class="banner info gap-top-sm" hidden>Сейчас выполняется рассылка. Дождитесь завершения или нажмите «Остановить немедленно».</div>
+    </div>
+
+    <div class="card gap-top">
+      <h3>1. Получатели и сегментация</h3>
+      <div id="bc-audiences" class="audiences gap-top-sm"></div>
+      <div id="bc-tariffs-wrap" class="field gap-top">
+        <label>Фильтр по тарифам (необязательно — если не выбрано, учитываются все)</label>
+        <div id="bc-tariffs"></div>
+      </div>
+      <div class="row between wrap gap-top-sm">
+        <div class="estimate-box">
+          Получателей по текущему фильтру: <strong id="bc-estimate">—</strong>
+        </div>
+      </div>
+
+      <h3 class="gap-top">2. Сообщение</h3>
+      <div id="bc-msg" class="gap-top-sm"></div>
+
+      <div class="row wrap gap-top">
+        <select id="bc-when" aria-label="Время запуска">
+          <option value="now">Отправить сейчас</option>
+          <option value="at">Запланировать на время</option>
+        </select>
+        <input type="datetime-local" id="bc-at" hidden aria-label="Дата и время">
+        <button type="button" class="btn primary" id="bc-start" disabled>Начать рассылку</button>
+      </div>
+    </div>
+
+    <div class="card gap-top">
+      <details>
+        <summary><h3>Импорт чатов списком</h3></summary>
+        <p class="hint gap-top-sm">Вставьте Telegram ID (по строкам или через запятую), например из базы панели: <code>SELECT tg_id FROM tg_chats WHERE blocked = 0</code>.</p>
+        <textarea id="ids-text" rows="4" spellcheck="false" placeholder="123456789&#10;987654321"></textarea>
+        <div class="row wrap gap-top-sm">
+          <button type="button" class="btn small" id="ids-add">Добавить чаты</button>
+          <small id="ids-state" class="muted"></small>
+        </div>
+      </details>
+    </div>
+
+    <div class="card gap-top">
+      <h3>История рассылок</h3>
+      <div id="bc-history" class="gap-top-sm"></div>
+    </div>
+  </section>
+
+  <!-- TAB 4: LOOK & TEXTS -->
+  <section class="tab-panel" data-panel="look" hidden>
+    <div class="card">
+      <div class="row between wrap">
+        <div>
+          <h2>Библиотека кастомных эмодзи</h2>
+          <p class="hint">Сохраните ID своих эмодзи с понятными названиями — они появятся в удобном пикере во всех кнопках меню, рассылках и уведомлениях. Кастомные эмодзи отображаются, если у владельца бота есть Telegram Premium.</p>
+        </div>
+        <div class="row wrap">
+          <button type="button" class="btn small" id="lib-import-toggle">Импорт JSON</button>
+          <button type="button" class="btn small primary" id="lib-add" disabled>+ Эмодзи</button>
+        </div>
+      </div>
+
+      <div id="lib-import-box" class="import-box gap-top" hidden>
+        <label for="lib-import-text">Вставьте JSON (поддерживаются форматы <code>{"Имя": "5397..."}</code>, <code>[{"name":"QR","id":"5247...","char":"📱"}]</code> или <code>emoji_ids.json</code>)</label>
+        <textarea id="lib-import-text" rows="5" spellcheck="false" placeholder='{"Подписка": "5400060968216599913", "Поддержка": "5397874997366667679"}'></textarea>
+        <div class="row wrap gap-top-sm">
+          <button type="button" class="btn small primary" id="lib-import-run">Импортировать в библиотеку</button>
+          <small id="lib-import-state" class="muted"></small>
+        </div>
+      </div>
+
+      <div class="row wrap gap-top">
+        <input type="text" id="lib-search" class="narrow-input" placeholder="Поиск по библиотеке эмодзи…" disabled>
+        <span id="lib-count" class="muted small"></span>
+      </div>
+      <div id="lib-list" class="lib-grid gap-top-sm"></div>
+    </div>
+
+    <div class="card gap-top">
+      <div class="row between wrap">
+        <div>
+          <h2>Оформление системных кнопок и автозамена эмодзи</h2>
+          <p class="hint">Применяется ко всем сообщениям и системным экранам (покупка, тарифы, устройства, подтверждения).</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="look-on" disabled><span>Оформление включено</span></label>
+      </div>
+      <label class="switch gap-top-sm"><input type="checkbox" id="look-strip" disabled><span>Убирать обычный эмодзи в начале кнопки, если задана кастомная иконка</span></label>
+
+      <h3 class="gap-top">Замена обычных эмодзи в текстах на кастомные</h3>
+      <div id="emoji-map" class="gap-top-sm"></div>
+      <button type="button" class="btn small gap-top-sm" id="emoji-add" disabled>+ Замена эмодзи</button>
+
+      <details class="gap-top">
+        <summary><h3>Иконки и цвета системных кнопок бота</h3></summary>
+        <div id="sys-icons" class="icons-grid gap-top-sm"></div>
+      </details>
+    </div>
+
+    <div class="card gap-top">
+      <div class="row between wrap">
+        <h2>Тексты системных экранов и фраз</h2>
+        <span id="texts-count" class="muted small"></span>
+      </div>
+      <p class="hint">Переопределение встроенных текстов (экран подписки, устройств, магазина, ошибок). Пустое поле оставляет стандартный текст mikan.</p>
+      <input type="text" id="texts-search" class="narrow-input gap-top-sm" placeholder="Поиск текста (например: «Устройства», «Назад», «пробный»)…" disabled>
+      <div id="texts-list" class="gap-top-sm"></div>
+    </div>
+  </section>
+
+  <!-- TAB 5: SETTINGS & DIAGNOSTICS -->
+  <section class="tab-panel" data-panel="settings" hidden>
+    <div class="grid-2">
+      <div class="card">
+        <div class="row between">
+          <h2>Подключение к API панели</h2>
+          <span id="sdk-pill" class="pill">—</span>
+        </div>
+        <p class="hint">Создайте API-ключ с полным доступом в «Настройки → Безопасность → API» панели Mikan.</p>
+        <form id="sdk-form" class="stack gap-top-sm">
+          <div class="field">
+            <label for="sdk-base">Адрес API (до /api/v1)</label>
+            <input id="sdk-base" type="url" autocomplete="off" spellcheck="false" placeholder="https://panel.example/…/api/v1">
+          </div>
+          <div class="field">
+            <label for="sdk-key">Ключ SDK</label>
+            <input id="sdk-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="mk_…">
+          </div>
+          <div class="row wrap">
+            <button type="submit" class="btn primary small">Сохранить подключение</button>
+            <span id="sdk-result" class="muted small"></span>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="row between">
+          <h2>Приём вебхуков</h2>
+          <span id="hook-pill" class="pill">—</span>
+        </div>
+        <p class="hint">Добавьте этот адрес в «Настройки → Безопасность → Вебхуки» (разрешите локальные назначения) и сохраните выданный секрет.</p>
+        <form id="hook-form" class="stack gap-top-sm">
+          <div class="field">
+            <label for="hook-url">Адрес получателя</label>
+            <div class="row">
+              <input id="hook-url" type="text" readonly spellcheck="false">
+              <button type="button" class="btn small" id="hook-copy">Копировать</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="hook-secret">Секрет вебхука</label>
+            <input id="hook-secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="whsec_…">
+          </div>
+          <div class="row wrap">
+            <button type="submit" class="btn primary small">Сохранить секрет</button>
+            <span id="hook-result" class="muted small"></span>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="grid-2 gap-top">
+      <div class="card">
+        <h2>Тестовый чат и защита от флуда</h2>
+        <div class="stack gap-top-sm">
+          <div class="field">
+            <label for="test-chat">Ваш Telegram ID (для кнопки «Отправить себе»)</label>
+            <input id="test-chat" type="text" inputmode="numeric" spellcheck="false" placeholder="например, 123456789" disabled>
+            <small class="muted">Число из @userinfobot. Вы должны хотя бы раз запустить бота.</small>
+          </div>
+          <label class="switch"><input type="checkbox" id="guard-enabled" disabled><span>Включить защиту от флуда и перебора ссылок</span></label>
+          <div class="grid-2">
+            <div class="field">
+              <label for="guard-rate">Сообщений/сек на юзера</label>
+              <input id="guard-rate" type="number" step="0.5" min="0.5" max="20" disabled>
+            </div>
+            <div class="field">
+              <label for="guard-burst">Всплеск (burst)</label>
+              <input id="guard-burst" type="number" min="1" max="50" disabled>
+            </div>
+            <div class="field">
+              <label for="guard-links">Попыток привязки за окно</label>
+              <input id="guard-links" type="number" min="1" max="50" disabled>
+            </div>
+            <div class="field">
+              <label for="guard-win">Окно привязки (мин)</label>
+              <input id="guard-win" type="number" min="1" max="1440" disabled>
+            </div>
+          </div>
+          <div class="field">
+            <label for="guard-transfer">Cooldown повторного запроса переноса (ч)</label>
+            <input id="guard-transfer" type="number" min="1" max="168" disabled>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Бэкап и перенос настроек</h2>
+        <p class="hint">Выгрузка включает меню, библиотеку эмодзи, оформление, тексты, уведомления и параметры защиты. Ключи API и вебхука хранятся отдельно и не экспортируются.</p>
+        <div class="row wrap gap-top-sm">
+          <button type="button" class="btn small" id="export-btn">Выгрузить JSON</button>
+          <button type="button" class="btn small" id="export-download" hidden>Скачать .json</button>
+          <button type="button" class="btn small" id="export-copy" hidden>Скопировать</button>
+        </div>
+        <textarea id="export-text" rows="4" readonly hidden class="gap-top-sm"></textarea>
+        <div class="field gap-top">
+          <label for="import-text">Загрузить из JSON (вставьте текст или выберите файл)</label>
+          <div class="row wrap">
+            <input type="file" id="import-file" accept=".json,application/json">
+          </div>
+          <textarea id="import-text" rows="4" spellcheck="false" placeholder="Вставьте JSON из «Выгрузить JSON»"></textarea>
+        </div>
+        <div class="row wrap gap-top-sm">
+          <button type="button" class="btn small primary" id="import-btn">Загрузить и сохранить</button>
+          <small id="import-state" class="muted"></small>
+        </div>
+      </div>
+    </div>
+
+    <div class="card gap-top">
+      <div class="row between wrap">
+        <div>
+          <h2>Живая диагностика и очередь вебхуков (DLQ)</h2>
+          <p class="hint">Состояние защиты, доставки вебхуков и журнал последних событий.</p>
+        </div>
+        <button type="button" class="btn small" id="diag-refresh">Обновить диагностику</button>
+      </div>
+      <div id="diag-stats" class="diag-grid gap-top-sm"></div>
+      <div class="gap-top">
+        <div class="row between wrap">
+          <h3>Очередь сбоев (Dead-Letter Queue)</h3>
+          <button type="button" class="btn small danger" id="dlq-clear" hidden>Очистить DLQ</button>
+        </div>
+        <div id="diag-dlq" class="gap-top-sm"></div>
+      </div>
+      <div class="gap-top">
+        <h3>Последние события вебхуков</h3>
+        <div id="diag-recent" class="gap-top-sm"></div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <span id="version-info" class="muted small"></span>
+  </footer>
+
+  <div id="savebar" class="savebar" hidden>
+    <span id="savebar-text">Есть несохранённые изменения</span>
+    <div class="row">
+      <span id="toast" class="toast" hidden>Сохранено</span>
+      <button type="button" class="btn small" id="revert-btn">Отменить</button>
+      <button type="button" class="btn small primary" id="save-btn">Сохранить</button>
+    </div>
+  </div>
+</main>
+</body>
+</html>
