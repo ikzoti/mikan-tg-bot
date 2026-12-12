@@ -45,7 +45,7 @@ const harnessHTML = `<!doctype html>
   <b>Mikan Panel · Демо-стенд аддона mikan-tg-bot</b>
   <span>Локальное хранилище KV в памяти</span>
 </div>
-<iframe id="frame" src="/ui/index.html"></iframe>
+<iframe id="frame" sandbox="allow-scripts" src="/ui/index.html"></iframe>
 <script>
 window.addEventListener("message", async (ev) => {
   const m = ev.data;
@@ -68,6 +68,7 @@ window.addEventListener("message", async (ev) => {
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:28480", "listen address")
+	fresh := flag.Bool("fresh", false, "start with empty KV and unconfigured SDK/webhooks/holder")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -101,44 +102,51 @@ func main() {
 
 	set := plus.NewStore(kvc, log)
 	set.Check(tgbot.CheckTexts)
-	demoSettings := plus.Default()
-	demoSettings.Look.On = true
-	demoSettings.Look.Library = []plus.EmojiItem{
-		{ID: "5400060968216599913", Name: "Подписка", Char: "💎"},
-		{ID: "5397694634510037843", Name: "Подключить", Char: "⚡️"},
-		{ID: "5397899349831234266", Name: "Оплата", Char: "💳"},
-		{ID: "5399978620808638859", Name: "Устройства", Char: "📱"},
-		{ID: "5397874997366667679", Name: "Поддержка", Char: "🎧"},
-		{ID: "5247177329528056579", Name: "QR-код", Char: "📷"},
-	}
-	demoSettings.TestChat = 123456789
-	_, _ = set.Save(ctx, demoSettings)
-
 	menu := plus.NewMenu(kvc, log)
-	_, _ = menu.Save(ctx, plus.StarterMenu(), func(m *plus.Menu, t int64) { m.Saved = t })
-
 	auto := plus.NewAuto(kvc, log, time.Now)
-	_ = auto.Load(ctx)
-
 	chats := plus.NewChats(kvc, log, time.Now)
-	_ = chats.Load(ctx)
-	for i := int64(1); i <= 75; i++ {
-		chats.Seen(1000+i, fmt.Sprintf("Пользователь %d", i), true)
-	}
-	chats.Blocked(1075)
-
-	users := plus.NewUsers(base, "p", log)
-	_ = users.Refresh(ctx)
-	jobs := plus.NewBroadcasts(kvc)
 	stats := plus.NewStats(kvc, log, time.Now)
-	_ = stats.Load(ctx)
-	for i := int64(1); i <= 25; i++ {
-		stats.Sent("m.paid_new")
-		if i%3 == 0 {
-			stats.Pressed("m.paid_new", 1000+i)
-			stats.Pressed("m.paid_new", 1000+i)
+	if *fresh {
+		_ = set.Load(ctx)
+		_ = menu.Load(ctx)
+		_ = auto.Load(ctx)
+		_ = chats.Load(ctx)
+		_ = stats.Load(ctx)
+	} else {
+		demoSettings := plus.Default()
+		demoSettings.Look.On = true
+		demoSettings.Look.Library = []plus.EmojiItem{
+			{ID: "5400060968216599913", Name: "Подписка", Char: "💎"},
+			{ID: "5397694634510037843", Name: "Подключить", Char: "⚡️"},
+			{ID: "5397899349831234266", Name: "Оплата", Char: "💳"},
+			{ID: "5399978620808638859", Name: "Устройства", Char: "📱"},
+			{ID: "5397874997366667679", Name: "Поддержка", Char: "🎧"},
+			{ID: "5247177329528056579", Name: "QR-код", Char: "📷"},
+		}
+		demoSettings.TestChat = 123456789
+		_, _ = set.Save(ctx, demoSettings)
+		_, _ = menu.Save(ctx, plus.StarterMenu(), func(m *plus.Menu, t int64) { m.Saved = t })
+		_ = auto.Load(ctx)
+		_ = chats.Load(ctx)
+		for i := int64(1); i <= 75; i++ {
+			chats.Seen(1000+i, fmt.Sprintf("Пользователь %d", i), true)
+		}
+		chats.Blocked(1075)
+		_ = stats.Load(ctx)
+		for i := int64(1); i <= 25; i++ {
+			stats.Sent("m.paid_new")
+			if i%3 == 0 {
+				stats.Pressed("m.paid_new", 1000+i)
+				stats.Pressed("m.paid_new", 1000+i)
+			}
 		}
 	}
+
+	users := plus.NewUsers(base, "p", log)
+	if !*fresh {
+		_ = users.Refresh(ctx)
+	}
+	jobs := plus.NewBroadcasts(kvc)
 
 	diag := &demoDiag{
 		dlq: []integration.DeadEvent{
@@ -181,7 +189,7 @@ func main() {
 		PanelNotify: func(context.Context) map[string]bool {
 			return map[string]bool{"expire_3d": true, "expire_1d": true, "expired": false, "traffic_90": true, "traffic_100": true}
 		},
-		Bot: &demoBot{jobs: jobs, chats: chats, users: users, log: log},
+		Bot: &demoBot{jobs: jobs, chats: chats, users: users, log: log, holder: !*fresh},
 	})
 
 	outer := http.NewServeMux()
@@ -251,10 +259,11 @@ func (d *demoDiag) ClearDLQ(context.Context) error {
 }
 
 type demoBot struct {
-	jobs  *plus.Broadcasts
-	chats *plus.Chats
-	users *plus.Users
-	log   *slog.Logger
+	jobs   *plus.Broadcasts
+	chats  *plus.Chats
+	users  *plus.Users
+	log    *slog.Logger
+	holder bool
 }
 
 func (b *demoBot) filter(key string, tariffs []string) []int64 {
@@ -363,4 +372,4 @@ func (b *demoBot) TestMessage(_ context.Context, chat int64, m plus.Message) err
 	return nil
 }
 
-func (b *demoBot) Holds(context.Context) bool { return true }
+func (b *demoBot) Holds(context.Context) bool { return b.holder }

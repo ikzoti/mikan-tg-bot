@@ -189,6 +189,16 @@ window.NotifyTab = (() => {
             })));
         }
 
+        if (r.trigger === "expiring") {
+          const daysSel = el("select");
+          for (const [val, txt] of [["0", "Оба напоминания (за 3 дня и за 1 день)"], ["3", "Только за 3 дня"], ["1", "Только за 1 день"]]) {
+            daysSel.append(el("option", { value: val, text: txt }));
+          }
+          daysSel.value = String(r.days || 0);
+          daysSel.onchange = () => { r.days = Number(daysSel.value) || 0; onChange(); };
+          body.append(el("div", { class: "field narrow-input" }, el("label", { text: "На какое напоминание срабатывать" }), daysSel));
+        }
+
         if (r.trigger === "paid") {
           const firstCb = el("input", { type: "checkbox" });
           firstCb.checked = !!r.first;
@@ -298,13 +308,15 @@ window.NotifyTab = (() => {
 
   function applyView(v, force) {
     view = v;
+    $("hooks-warn").hidden = !!(v && v.hook_ready);
     const raw = clone(v.auto || {});
     const incoming = {
       rules: Array.isArray(raw.rules) ? raw.rules : [],
       builtin: raw.builtin || {},
       hooks: raw.hooks || {},
     };
-    if (force || !saved || !dirty()) {
+    const serverChanged = !saved || comparable(incoming) !== comparable(saved);
+    if (force || !saved || (serverChanged && !dirty())) {
       saved = clone(incoming);
       draft = clone(incoming);
       renderBuiltins();

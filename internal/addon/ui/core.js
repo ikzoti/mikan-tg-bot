@@ -60,6 +60,9 @@ window.K = (() => {
       else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? "" : v);
     }
+    if ((tag === "input" || tag === "textarea") && !n.hasAttribute("autocomplete")) {
+      n.setAttribute("autocomplete", "off");
+    }
     for (const k of kids.flat()) {
       if (k != null && k !== false) n.append(k.nodeType ? k : document.createTextNode(String(k)));
     }
@@ -86,6 +89,9 @@ window.K = (() => {
     const node = $("error");
     node.textContent = text || "";
     node.hidden = !text;
+    if (text && node.scrollIntoView) {
+      node.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
   }
 
   let toastTimer = null;
@@ -393,7 +399,11 @@ window.K = (() => {
   // Reusable Button Rows Editor
   function rowsEditor(rows, changed) {
     const box = el("div", { class: "btn-rows" });
-    const blank = () => ({ label: "", do: "screen" });
+    const blank = () => {
+      const m = appCtx.getMenu();
+      const hasScreens = !!(m && Array.isArray(m.screens) && m.screens.length > 0);
+      return { label: "", do: hasScreens ? "screen" : "menu" };
+    };
     const draw = () => {
       box.replaceChildren();
       const view = appCtx.getView() || {};

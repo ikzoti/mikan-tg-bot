@@ -306,8 +306,14 @@ func status(ctx context.Context, d Deps) statusView {
 	if d.Connection != nil && v.SDKReady && d.Users != nil {
 		tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		if names, err := d.Users.TariffNames(tctx); err == nil {
-			slices.Sort(names)
-			v.Tariffs = slices.Compact(names)
+			clean := make([]string, 0, len(names))
+			for _, n := range names {
+				if n = strings.TrimSpace(n); n != "" {
+					clean = append(clean, n)
+				}
+			}
+			slices.Sort(clean)
+			v.Tariffs = slices.Compact(clean)
 		}
 		cancel()
 	}
@@ -413,6 +419,9 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
 			return
 		}
 		cfg, _ := d.Connection.Get(r.Context())
+		if cfg.Key != "" && d.Users != nil {
+			d.Users.Wake()
+		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "sdk_ready": cfg.Key != "", "hook_ready": cfg.Secret != ""})
 
 	case "GET /status":

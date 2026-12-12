@@ -232,8 +232,9 @@ window.MenuTab = (() => {
       );
     };
 
+    const titleEl = el("h3", { text: sc.name || sc.id });
     const edited = () => { drawPreview(); renderSidebar(); renderRoots(); onChange(); };
-    nameIn.oninput = () => { sc.name = nameIn.value; renderSidebar(); renderRoots(); onChange(); };
+    nameIn.oninput = () => { sc.name = nameIn.value; titleEl.textContent = sc.name || sc.id; renderSidebar(); renderRoots(); onChange(); };
     backCb.onchange = () => { sc.back = backCb.checked; edited(); };
     ta.oninput = () => { sc.text = ta.value; drawPreview(); onChange(); };
 
@@ -257,7 +258,7 @@ window.MenuTab = (() => {
 
     wrap.append(el("div", { class: "card" },
       el("div", { class: "row between wrap" },
-        el("div", { class: "row" }, el("h3", { text: sc.name || sc.id }), el("code", { text: "id: " + sc.id })),
+        el("div", { class: "row" }, titleEl, el("code", { text: "id: " + sc.id })),
         delBtn),
       el("div", { class: "editor-split gap-top" },
         el("div", { class: "stack" },
@@ -318,7 +319,8 @@ window.MenuTab = (() => {
       welcome: raw.welcome || "",
       screens: Array.isArray(raw.screens) ? raw.screens : [],
     };
-    if (force || !saved || !dirty()) {
+    const serverChanged = !saved || comparable(incoming) !== comparable(saved);
+    if (force || !saved || (serverChanged && !dirty())) {
       saved = clone(incoming);
       draft = clone(incoming);
       renderRoots();

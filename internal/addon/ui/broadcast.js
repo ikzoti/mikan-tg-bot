@@ -2,7 +2,7 @@
 "use strict";
 
 window.BroadcastTab = (() => {
-  const { $, el, rpc, failText, ago, fmtTime, ask, tariffChips, messageEditor, statsText } = K;
+  const { $, el, rpc, failText, ago, fmtTime, ask, attachment, tariffChips, messageEditor, statsText } = K;
 
   let view = null;
   let bc = null;
@@ -11,6 +11,12 @@ window.BroadcastTab = (() => {
   let msg = { text: "", rows: [] };
   let msgMounted = false;
   let estTimer = null;
+  let pollTimer = null;
+
+  function isVisible() {
+    const p = document.querySelector('[data-panel="broadcast"]');
+    return !!(p && !p.hidden);
+  }
 
   async function refreshEstimate() {
     const out = $("bc-estimate");
@@ -73,7 +79,13 @@ window.BroadcastTab = (() => {
     const j = bc && bc.job;
     const active = j && (j.state === "running" || j.state === "scheduled");
     $("bc-busy").hidden = !active;
-    $("bc-start").disabled = !!active || !view || !view.holder;
+    const startBtn = $("bc-start");
+    startBtn.disabled = !!active || !view || !view.holder;
+    startBtn.title = (!view || view.holder) ? "" : "Сначала нажмите «Отдать бота» в разделе «Аддоны» панели Mikan";
+    clearTimeout(pollTimer);
+    if (j && j.state === "running" && isVisible()) {
+      pollTimer = setTimeout(() => { if (isVisible()) load(); }, 3000);
+    }
     if (!j || !active) return;
 
     const done = (j.sent || 0) + (j.failed || 0) + (j.blocked || 0);
@@ -131,12 +143,12 @@ window.BroadcastTab = (() => {
     e.hidden = !txt;
   }
 
-  function renderAll() {
+  function renderAll(withEstimate = true) {
     renderAudiences();
     renderTariffFilter();
     renderJob();
     renderHistory();
-    scheduleEstimate();
+    if (withEstimate && isVisible()) scheduleEstimate();
   }
 
   async function load() {
@@ -155,6 +167,10 @@ window.BroadcastTab = (() => {
     $("bc-when").onchange = () => { $("bc-at").hidden = $("bc-when").value !== "at"; };
 
     $("bc-start").onclick = () => {
+      if (!(msg.text && msg.text.trim()) && !attachment(msg)) {
+        showBcError("Введите текст рассылки или добавьте медиа-вложение.");
+        return;
+      }
       const payload = { audience, tariffs: selectedTariffs, message: msg };
       if ($("bc-when").value === "at") {
         const ts = Date.parse($("bc-at").value);
@@ -213,7 +229,7 @@ window.BroadcastTab = (() => {
       msgMounted = true;
       $("bc-msg").replaceChildren(messageEditor(msg, () => {}));
     }
-    renderAll();
+    renderAll(isVisible());
   }
 
   return { init, applyView, load };

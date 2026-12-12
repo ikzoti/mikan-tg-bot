@@ -200,13 +200,15 @@
     view = v;
     renderHeader(v);
     const incomingSettings = normalizeSettings(v.settings || v.defaults);
-    if (force || !savedSettings || !settingsDirty()) {
+    const serverChanged = !savedSettings || settingsComparable(incomingSettings) !== settingsComparable(savedSettings);
+    if (force || !savedSettings || (serverChanged && !settingsDirty())) {
       savedSettings = clone(incomingSettings);
       draftSettings = clone(incomingSettings);
       bindSettingsInputs(draftSettings);
       LookTab.bindDraft(v, draftSettings);
     } else {
       savedSettings = clone(incomingSettings);
+      LookTab.updateView(v);
     }
     MenuTab.applyView(v, force);
     NotifyTab.applyView(v, force);
@@ -323,7 +325,8 @@
       if (r.status === 200) {
         $("sdk-key").value = "";
         $("sdk-result").textContent = "✅ Подключение сохранено.";
-        loadStatus(false);
+        await loadStatus(false);
+        loadDiagnostics();
       } else {
         $("sdk-result").textContent = failText(r);
       }
@@ -345,7 +348,8 @@
       if (r.status === 200) {
         $("hook-secret").value = "";
         $("hook-result").textContent = "✅ Секрет сохранён. Нажмите «Отправить тест» в панели Mikan.";
-        loadStatus(false);
+        await loadStatus(false);
+        loadDiagnostics();
       } else {
         $("hook-result").textContent = failText(r);
       }

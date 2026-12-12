@@ -240,6 +240,10 @@ window.LookTab = (() => {
     };
   }
 
+  function updateView(v) {
+    view = v;
+  }
+
   function bindDraft(v, d) {
     view = v;
     draft = d;
@@ -253,5 +257,5 @@ window.LookTab = (() => {
     renderTexts();
   }
 
-  return { init, bindDraft };
+  return { init, bindDraft, updateView };
 })();

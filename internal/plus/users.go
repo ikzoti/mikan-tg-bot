@@ -42,14 +42,26 @@ type Users struct {
 	err     error
 	reading bool
 	linked  func(context.Context, int64) ([]int64, error)
+	wake    chan struct{}
 }
 
 func NewUsers(base, token string, log *slog.Logger) *Users {
-	return &Users{base: strings.TrimRight(base, "/"), token: token, hc: &http.Client{Timeout: 20 * time.Second}, log: log}
+	return &Users{base: strings.TrimRight(base, "/"), token: token, hc: &http.Client{Timeout: 20 * time.Second}, log: log, wake: make(chan struct{}, 1)}
 }
 
 func NewSDKUsers(client *http.Client, log *slog.Logger, linked func(context.Context, int64) ([]int64, error)) *Users {
-	return &Users{base: "http://sdk", hc: client, log: log, linked: linked}
+	return &Users{base: "http://sdk", hc: client, log: log, linked: linked, wake: make(chan struct{}, 1)}
+}
+
+// Wake triggers an immediate background refresh (e.g. right after SDK credentials are saved).
+func (u *Users) Wake() {
+	if u.wake == nil {
+		return
+	}
+	select {
+	case u.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (u *Users) get(ctx context.Context, path string, q url.Values, out any) error {
@@ -229,6 +241,13 @@ func (u *Users) Run(ctx context.Context, every time.Duration, seed func(map[int6
 		select {
 		case <-ctx.Done():
 			return
+		case <-u.wake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		case <-timer.C:
 		}
 	}

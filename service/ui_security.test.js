@@ -88,3 +88,8 @@ test("UI contains no HTML <form> or submit buttons (Mikan iframe sandbox omits a
     assert.ok(!/\.onsubmit\b/.test(src), `${name} must not rely on onsubmit inside sandboxed iframe`);
   }
 });
+
+test("style.css enforces [hidden] { display: none !important } so flex/grid never leak hidden elements", () => {
+  const css = readFileSync(new URL("../internal/addon/ui/style.css", import.meta.url), "utf8");
+  assert.match(css, /\[hidden\]\s*\{\s*display\s*:\s*none\s*!important\s*;?\s*\}/);
+});
