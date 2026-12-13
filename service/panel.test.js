@@ -82,3 +82,35 @@ test("SDK coalesces repeated user reads within TTL and invalidates on mutation",
   assert.equal(u2.SDKLink, "https://sub.example/2");
   assert.equal(hits, 2, "expected fresh panel fetch immediately after Invalidate");
 });
+
+test("SDK safely handles malformed dates, null arrays, and invalid SubURL IDs", async () => {
+  const api = panel("https://panel.example/api/v1", "mk_test", async (req) => {
+    const { pathname } = new URL(req.url);
+    if (pathname === "/api/v1/users/7") {
+      return Response.json({
+        id: 7,
+        name: "BrokenDate",
+        state: "active",
+        expires_at: "not-a-date",
+        resets_at: "invalid",
+        traffic_used: null,
+        traffic_limit: undefined,
+      });
+    }
+    if (pathname === "/api/v1/users/7/devices") {
+      return Response.json({ items: null });
+    }
+    return Response.json({});
+  });
+
+  const u = await api.rpc("User", [7]);
+  assert.equal(u.ExpiresAt.Valid, false);
+  assert.equal(u.SDKResetsAt, null);
+  assert.equal(u.UsedDown, 0);
+  assert.equal(u.TrafficLimit.Valid, false);
+  assert.equal(await api.rpc("GrantsLeft", [7]), 0);
+  assert.equal(await api.rpc("DeviceCount", [7]), 0);
+  const devs = await api.rpc("Devices", [7]);
+  assert.deepEqual(devs, []);
+  await assert.rejects(api.rpc("SubURL", [{ ID: "../evil" }]), (err) => err.status === 400);
+});

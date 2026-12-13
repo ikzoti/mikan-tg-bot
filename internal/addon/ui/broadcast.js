@@ -2,7 +2,7 @@
 "use strict";
 
 window.BroadcastTab = (() => {
-  const { $, el, rpc, failText, ago, fmtTime, ask, attachment, tariffChips, messageEditor, setLivePreview, statsText } = K;
+  const { $, el, clone, rpc, failText, ago, fmtTime, ask, attachment, tariffChips, messageEditor, setLivePreview, statsText } = K;
 
   let view = null;
   let bc = null;
@@ -12,6 +12,11 @@ window.BroadcastTab = (() => {
   let msgMounted = false;
   let estTimer = null;
   let pollTimer = null;
+  let estSeq = 0;
+  let loadSeq = 0;
+  let startingBroadcast = false;
+  let cancellingBroadcast = false;
+  let confirmingCancel = false;
 
   function isVisible() {
     const p = document.querySelector('[data-panel="broadcast"]');
@@ -27,8 +32,10 @@ window.BroadcastTab = (() => {
       return;
     }
     out.textContent = "считаю…";
+    const seq = ++estSeq;
     const r = await rpc("POST", "/broadcast/estimate", { audience, tariffs: selectedTariffs }, 15000);
-    if (r.status === 200) {
+    if (seq !== estSeq) return;
+    if (r.status === 200 && r.body && typeof r.body === "object") {
       out.textContent = r.body.count + " чел.";
     } else {
       out.textContent = "— (" + failText(r) + ")";
@@ -81,12 +88,12 @@ window.BroadcastTab = (() => {
     $("bc-busy").hidden = !active;
     const startBtn = $("bc-start");
     const noHolder = !!(view && !view.holder);
-    startBtn.disabled = !!active || !view || noHolder;
+    startBtn.disabled = !!active || !view || noHolder || startingBroadcast;
     startBtn.title = noHolder ? "Сначала нажмите «Отдать бота» в разделе «Аддоны» панели Mikan" : "";
     $("bc-holder-hint").hidden = !noHolder;
     clearTimeout(pollTimer);
-    if (j && j.state === "running" && isVisible()) {
-      pollTimer = setTimeout(() => { if (isVisible()) load(); }, 3000);
+    if (j && j.state === "running" && isVisible() && !confirmingCancel) {
+      pollTimer = setTimeout(() => { if (isVisible() && !confirmingCancel) load(); }, 3000);
     }
     if (!j || !active) return;
 
@@ -94,11 +101,26 @@ window.BroadcastTab = (() => {
     const pct = j.total > 0 ? Math.min(100, Math.round((done / j.total) * 100)) : 0;
     const cancelBtn = el("button", {
       type: "button", class: "btn small danger", text: "Остановить немедленно",
-      onclick: () => ask(cancelBtn, "Остановить рассылку прямо сейчас?", async () => {
-        const r = await rpc("POST", "/broadcast/cancel", {}, 20000);
-        if (r.status === 200) { bc = r.body; renderAll(); }
-        else showBcError(failText(r));
-      }, "Остановить"),
+      onclick: () => {
+        confirmingCancel = true;
+        clearTimeout(pollTimer);
+        ask(cancelBtn, "Остановить рассылку прямо сейчас?", async () => {
+          confirmingCancel = false;
+          if (cancellingBroadcast) return;
+          cancellingBroadcast = true;
+          cancelBtn.disabled = true;
+          try {
+            const r = await rpc("POST", "/broadcast/cancel", {}, 20000);
+            if (r.status === 200 && r.body && typeof r.body === "object") { bc = r.body; renderAll(); }
+            else { cancelBtn.disabled = false; showBcError(failText(r)); renderJob(); }
+          } finally {
+            cancellingBroadcast = false;
+          }
+        }, "Остановить", () => {
+          confirmingCancel = false;
+          renderJob();
+        });
+      },
     });
 
     const label = j.state === "scheduled"
@@ -125,7 +147,7 @@ window.BroadcastTab = (() => {
     }
     const stateLabel = { done: ["Завершена", "good"], cancelled: ["Остановлена", "warn"] };
     for (const h of list) {
-      const [sl, sc] = stateLabel[h.state] || [h.state, ""];
+      const [sl, sc] = Object.prototype.hasOwnProperty.call(stateLabel, h.state) ? stateLabel[h.state] : [h.state, ""];
       const st = statsText("b." + h.id);
       box.append(el("div", { class: "subcard gap-top-sm" },
         el("div", { class: "row between wrap" },
@@ -154,8 +176,10 @@ window.BroadcastTab = (() => {
   }
 
   async function load() {
+    const seq = ++loadSeq;
     const r = await rpc("GET", "/broadcast", undefined, 20000);
-    if (r.status === 200) {
+    if (seq !== loadSeq) return;
+    if (r.status === 200 && r.body && typeof r.body === "object") {
       bc = r.body;
       showBcError("");
       renderAll();
@@ -169,11 +193,12 @@ window.BroadcastTab = (() => {
     $("bc-when").onchange = () => { $("bc-at").hidden = $("bc-when").value !== "at"; };
 
     $("bc-start").onclick = () => {
+      if (startingBroadcast) return;
       if (!(msg.text && msg.text.trim()) && !attachment(msg)) {
         showBcError("Введите текст рассылки или добавьте медиа-вложение.");
         return;
       }
-      const payload = { audience, tariffs: selectedTariffs, message: msg };
+      const payload = { audience, tariffs: selectedTariffs.slice(), message: clone(msg) };
       if ($("bc-when").value === "at") {
         const ts = Date.parse($("bc-at").value);
         if (!ts || ts < Date.now() + 60000) {
@@ -183,42 +208,55 @@ window.BroadcastTab = (() => {
         payload.at = Math.floor(ts / 1000);
       }
       ask($("bc-start"), "Запустить рассылку (" + $("bc-estimate").textContent + ")?", async () => {
+        if (startingBroadcast) return;
+        startingBroadcast = true;
         showBcError("");
         $("bc-start").disabled = true;
-        const r = await rpc("POST", "/broadcast", payload, 30000);
-        if (r.status === 200) {
-          bc = r.body;
-          renderAll();
-        } else {
-          showBcError(failText(r));
-          $("bc-start").disabled = false;
+        try {
+          const r = await rpc("POST", "/broadcast", payload, 30000);
+          if (r.status === 200 && r.body && typeof r.body === "object") {
+            bc = r.body;
+            renderAll();
+          } else {
+            showBcError(failText(r));
+          }
+        } finally {
+          startingBroadcast = false;
+          renderJob();
         }
       }, "Отправить");
     };
 
     $("ids-add").onclick = async () => {
       const raw = $("ids-text").value;
-      const ids = [...new Set((raw.match(/\b\d{5,15}\b/g) || []).map(Number).filter((n) => n > 0))];
+      const found = [];
+      for (const m of raw.matchAll(/(?:^|[^\d-])(\d{5,15})(?!\d)/g)) {
+        const n = Number(m[1]);
+        if (Number.isSafeInteger(n) && n > 0) found.push(n);
+      }
+      const ids = [...new Set(found)];
       if (!ids.length) {
-        $("ids-state").textContent = "Не найдено ни одного Telegram ID.";
+        $("ids-state").textContent = "Не найдено ни одного личного Telegram ID.";
         return;
       }
       $("ids-add").disabled = true;
       let totalAdded = 0;
-      for (let i = 0; i < ids.length; i += 10000) {
-        const chunk = ids.slice(i, i + 10000);
-        const r = await rpc("POST", "/chats/import", { ids: chunk }, 30000);
-        if (r.status !== 200) {
-          $("ids-state").textContent = failText(r);
-          $("ids-add").disabled = false;
-          return;
+      try {
+        for (let i = 0; i < ids.length; i += 10000) {
+          const chunk = ids.slice(i, i + 10000);
+          const r = await rpc("POST", "/chats/import", { ids: chunk }, 30000);
+          if (r.status !== 200 || !r.body || typeof r.body !== "object") {
+            $("ids-state").textContent = failText(r);
+            return;
+          }
+          totalAdded += r.body.added || 0;
         }
-        totalAdded += r.body.added || 0;
+        $("ids-state").textContent = `Готово: обработано ${ids.length}, добавлено новых: ${totalAdded}.`;
+        $("ids-text").value = "";
+        load();
+      } finally {
+        $("ids-add").disabled = false;
       }
-      $("ids-state").textContent = `Готово: обработано ${ids.length}, добавлено новых: ${totalAdded}.`;
-      $("ids-text").value = "";
-      $("ids-add").disabled = false;
-      load();
     };
   }
 
@@ -240,9 +278,11 @@ window.BroadcastTab = (() => {
     }
     if (!msgMounted) {
       msgMounted = true;
-      $("bc-msg").replaceChildren(messageEditor(msg, () => {}, null, "Рассылка", { hidePreviewBtn: true }));
+      $("bc-msg").replaceChildren(messageEditor(msg, () => { if (isVisible()) syncPreview(); }, null, "Рассылка", { hidePreviewBtn: true }));
     }
-    renderAll(isVisible());
+    if (isVisible() && !confirmingCancel) {
+      renderAll(true);
+    }
   }
 
   return { init, applyView, load, syncPreview };

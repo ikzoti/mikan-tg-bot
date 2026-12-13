@@ -47,23 +47,24 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 	if page, shown := b.treeFor(ctx, cfg, w, chat, cmd, arg, notice, subsOf{list: list, u: u, ok: ok}); shown {
 		return page
 	}
-	if b.canBuyNew(ctx) {
-		home := []tgate.Button{{Text: w.back, CallbackData: "m"}}
-		switch cmd {
-		case "b":
-			t, kb := b.shopList(ctx, w, w.buyTitle, "tn", notice, home)
-			return b.screenPage("shop", t, kb)
-		case "tn":
-			t, kb := b.shopTariff(ctx, w, arg, "tn", "pn", shopBack(w, "tn", arg, "b"))
-			return b.screenPage("tariff", t, kb)
-		case "pn":
-			id, _, _ := strings.Cut(arg, ":")
-			return textPage(b.shopInvoice(ctx, w, chat, 0, arg, []tgate.Button{{Text: w.back, CallbackData: "tn:" + id}}))
-		}
-	}
 	switch cmd {
+	case "b", "tn", "pn":
+		if b.canBuyNew(ctx) {
+			home := []tgate.Button{{Text: w.back, CallbackData: "m"}}
+			switch cmd {
+			case "b":
+				t, kb := b.shopList(ctx, cfg.Lang, w, w.buyTitle, "tn", notice, home)
+				return b.screenPage("shop", t, kb)
+			case "tn":
+				t, kb := b.shopTariff(ctx, cfg.Lang, w, arg, "tn", "pn", shopBack(w, "tn", arg, "b"))
+				return b.screenPage("tariff", t, kb)
+			case "pn":
+				id, _, _ := strings.Cut(arg, ":")
+				return textPage(b.shopInvoice(ctx, cfg.Lang, w, chat, 0, arg, []tgate.Button{{Text: w.back, CallbackData: "tn:" + id}}))
+			}
+		}
 	case "tr":
-		return textPage(b.takeTrial(ctx, w, chat))
+		return textPage(b.takeTrial(ctx, cfg.Lang, w, chat))
 	case "tp":
 		return textPage(b.trialInvoice(ctx, w, chat, arg))
 	case "fp":
@@ -76,7 +77,13 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		return textPage(b.welcome(ctx, cfg, w, chat, notice))
 	}
 	now := b.d.Now()
-	vars := b.vars(ctx, w, u, now)
+	var cachedVars map[string]string
+	getVars := func() map[string]string {
+		if cachedVars == nil {
+			cachedVars = b.vars(ctx, w, u, now)
+		}
+		return cachedVars
+	}
 	back := []tgate.Button{{Text: w.back, CallbackData: "m"}}
 	withNotice := func(s string) string {
 		if notice != "" {
@@ -86,29 +93,33 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 	}
 	switch cmd {
 	case "t":
-		t, kb := b.shopTariff(ctx, w, arg, "t", "py", shopBack(w, "t", arg, "r"))
+		t, kb := b.shopTariff(ctx, cfg.Lang, w, arg, "t", "py", shopBack(w, "t", arg, "r"))
 		return b.screenPage("tariff", t, kb)
 	case "py":
 		id, _, _ := strings.Cut(arg, ":")
-		return textPage(b.shopInvoice(ctx, w, chat, u.ID, arg, []tgate.Button{{Text: w.back, CallbackData: "t:" + id}}))
+		return textPage(b.shopInvoice(ctx, cfg.Lang, w, chat, u.ID, arg, []tgate.Button{{Text: w.back, CallbackData: "t:" + id}}))
 	case "s":
+		vars := getVars()
 		many := len(list) > 1
 		vars["subs_count"] = strconv.Itoa(len(list))
-		lines := []string{"<b>" + html.EscapeString(fmt.Sprintf(w.subTitle, u.Name)) + "</b>", html.EscapeString(vars["state"]), "",
-			"📅 " + html.EscapeString(vars["term"]), "📦 " + html.EscapeString(vars["traffic"])}
-		for _, p := range b.poolLines(ctx, w, u.ID) {
-			lines = append(lines, "📦 "+html.EscapeString(p))
-		}
-		if r := vars["reset"]; r != "" {
-			lines = append(lines, html.EscapeString(fmt.Sprintf(w.resets, r)))
-		}
-		lines = append(lines, "📱 "+html.EscapeString(vars["devices"]))
+		pools := b.poolLines(ctx, w, u.ID)
 		newLink, linkLine := b.reissueRow(ctx, w, u)
-		if linkLine != "" {
-			lines = append(lines, linkLine)
-		}
-		if text, ok := b.subScreenText(ctx, w, u.ID, vars, linkLine, many); ok {
+		var lines []string
+		if text, ok := b.subScreenTextWithPools(ctx, w, u.ID, vars, linkLine, many, pools); ok {
 			lines = []string{text}
+		} else {
+			lines = []string{"<b>" + html.EscapeString(fmt.Sprintf(w.subTitle, u.Name)) + "</b>", html.EscapeString(vars["state"]), "",
+				"📅 " + html.EscapeString(vars["term"]), "📦 " + html.EscapeString(vars["traffic"])}
+			for _, p := range pools {
+				lines = append(lines, "📦 "+html.EscapeString(p))
+			}
+			if r := vars["reset"]; r != "" {
+				lines = append(lines, html.EscapeString(fmt.Sprintf(w.resets, r)))
+			}
+			lines = append(lines, "📱 "+html.EscapeString(vars["devices"]))
+			if linkLine != "" {
+				lines = append(lines, linkLine)
+			}
 		}
 		rows := [][]tgate.Button{}
 		if b.subsInSub() && many {
@@ -139,7 +150,7 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		}
 		return textPage(withNotice(text), kb)
 	case "x", "xk", "xp":
-		t, kb := b.trafficShop(ctx, w, chat, u, cmd, arg, notice)
+		t, kb := b.trafficShop(ctx, cfg.Lang, w, chat, u, cmd, arg, notice)
 		if cmd == "x" {
 			return b.screenPage("traffic", t, kb)
 		}
@@ -150,21 +161,23 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			return b.screenPage("device", t, kb)
 		}
 		return textPage(t, kb)
-	case "d", "dc":
+	case "d", "dc", "dp":
 		id, _ := strconv.ParseInt(arg, 10, 64)
 		t, kb := b.devices(ctx, w, u, cmd, id, notice, now)
-		if cmd == "d" {
+		if cmd == "d" || cmd == "dp" {
 			return b.screenPage("devices", t, kb)
 		}
 		return textPage(t, kb)
 	case "qr":
+		vars := getVars()
 		if canQR(vars["link"]) {
 			return menuPage{qr: vars["link"], kb: &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "c"}}}}}
 		}
 		fallthrough
 	case "c":
-		text := "<b>" + w.connectTitle + "</b>\n\n" + fmt.Sprintf(w.connectText, html.EscapeString(b.subURL(ctx, u)))
-		if t, ok := b.connectText(ctx, u); ok {
+		vars := getVars()
+		text := "<b>" + html.EscapeString(w.connectTitle) + "</b>\n\n" + fmt.Sprintf(w.connectText, html.EscapeString(vars["link"]))
+		if t, ok := b.connectTextWithLink(ctx, u, vars["link"]); ok {
 			text = t
 		}
 		rows := [][]tgate.Button{}
@@ -181,7 +194,7 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		return b.screenPage("connect", withNotice(text), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	case "r":
 		if offers, _ := b.offers(ctx); len(offers) > 0 {
-			text, kb := b.shopList(ctx, w, fmt.Sprintf(w.renewTitle, u.Name), "t", notice, nil)
+			text, kb := b.shopListWithOffers(ctx, cfg.Lang, w, fmt.Sprintf(w.renewTitle, u.Name), "t", notice, nil, offers)
 			if sup := b.menuSupport(ctx, cfg); sup != "" {
 				kb.InlineKeyboard = append(kb.InlineKeyboard, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})
 			}
@@ -192,11 +205,11 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		if sup := b.menuSupport(ctx, cfg); sup != "" {
 			rows = append(rows, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})
 		}
-		return b.screenPage("shop", withNotice(render(pick(cfg.Texts.Renew, w.renew), vars)), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
+		return b.screenPage("shop", withNotice(render(pick(cfg.Texts.Renew, w.renew), getVars())), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	case "p":
 		for _, btn := range cfg.Buttons {
-			if btn.Action == "page" && btn.ID == arg {
-				return textPage(withNotice(render(btn.Text, vars)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}})
+			if btn.On && btn.Action == "page" && btn.ID == arg {
+				return textPage(withNotice(render(btn.Text, getVars())), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}})
 			}
 		}
 	case "w":
@@ -213,7 +226,7 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 	if page, shown := b.treeFor(ctx, cfg, w, chat, "m", "", notice, subsOf{list: list, u: u, ok: ok}); shown {
 		return page
 	}
-	return textPage(withNotice(render(pick(cfg.Texts.Main, w.main), vars)), b.menu(ctx, cfg, w, chat, len(list)))
+	return textPage(withNotice(render(pick(cfg.Texts.Main, w.main), getVars())), b.menu(ctx, cfg, w, chat, len(list)))
 }
 
 func (b *Bot) welcome(ctx context.Context, cfg Config, w *words, chat int64, notice string) (string, *tgate.Keyboard) {
@@ -303,10 +316,25 @@ func (b *Bot) pageButton(ctx context.Context, cfg Config, w *words, label string
 	return tgate.Button{}, false
 }
 
+const devicesPerPage = 10
+
+func (b *Bot) formatDevicesLabel(w *words, u db.User, count int64) string {
+	devices := strconv.FormatInt(count, 10)
+	switch {
+	case u.DeviceLimit.Valid && !domain.BindsDevices(u.DeviceMode):
+		return fmt.Sprintf(linkWordsFor(w).onlineLimit, strconv.FormatInt(u.DeviceLimit.Int64, 10))
+	case u.DeviceLimit.Valid:
+		return fmt.Sprintf(w.trafficOf, devices, strconv.FormatInt(u.DeviceLimit.Int64, 10))
+	}
+	return devices
+}
+
 func (b *Bot) devices(ctx context.Context, w *words, u db.User, cmd string, id int64, notice string, now time.Time) (string, *tgate.Keyboard) {
 	back := []tgate.Button{{Text: w.back, CallbackData: "m"}}
 	binding := b.d.Backend.DeviceBinding(ctx)
-	head := "<b>" + w.devicesTitle + "</b> · " + html.EscapeString(b.vars(ctx, w, u, now)["devices"])
+	count, _ := b.d.Backend.DeviceCount(ctx, u.ID)
+	devLabel := b.formatDevicesLabel(w, u, count)
+	head := "<b>" + html.EscapeString(w.devicesTitle) + "</b> · " + html.EscapeString(devLabel)
 	if !binding {
 		limit := "∞"
 		if u.DeviceLimit.Valid {
@@ -344,6 +372,19 @@ func (b *Bot) devices(ctx context.Context, w *words, u db.User, cmd string, id i
 			}
 		}
 	}
+	// Paginate device list so DeviceModeOnline / large device counts never hit Telegram's 4096-char / 100-button limits.
+	pageIdx := 0
+	if cmd == "dp" && id > 0 {
+		pageIdx = int(id)
+	}
+	totalPages := max(1, (len(devs)+devicesPerPage-1)/devicesPerPage)
+	if pageIdx >= totalPages {
+		pageIdx = totalPages - 1
+	}
+	start := pageIdx * devicesPerPage
+	end := min(len(devs), start+devicesPerPage)
+	pageDevs := devs[start:end]
+
 	lines := []string{head, ""}
 	switch {
 	case notice != "":
@@ -355,7 +396,7 @@ func (b *Bot) devices(ctx context.Context, w *words, u db.User, cmd string, id i
 	if len(devs) == 0 {
 		lines = append(lines, html.EscapeString(w.devicesNone))
 	}
-	for i, d := range devs {
+	for i, d := range pageDevs {
 		meta := []string{}
 		if d.Name != "" && d.Model != "" {
 			meta = append(meta, d.Model)
@@ -370,9 +411,21 @@ func (b *Bot) devices(ctx context.Context, w *words, u db.User, cmd string, id i
 			meta = append(meta, w.bytes(n))
 		}
 		meta = append(meta, w.ago(time.Unix(d.LastSeen, 0), now))
-		lines = append(lines, fmt.Sprintf("%d. %s — %s", i+1, html.EscapeString(name(d)), html.EscapeString(strings.Join(meta, " · "))))
+		lines = append(lines, fmt.Sprintf("%d. %s — %s", start+i+1, html.EscapeString(name(d)), html.EscapeString(strings.Join(meta, " · "))))
 		if !waiting {
 			rows = append(rows, []tgate.Button{{Text: "❌ " + name(d), CallbackData: "dc:" + strconv.FormatInt(d.ID, 10)}})
+		}
+	}
+	if totalPages > 1 {
+		var nav []tgate.Button
+		if pageIdx > 0 {
+			nav = append(nav, tgate.Button{Text: "‹ " + strconv.Itoa(pageIdx) + "/" + strconv.Itoa(totalPages), CallbackData: "dp:" + strconv.Itoa(pageIdx-1)})
+		}
+		if pageIdx+1 < totalPages {
+			nav = append(nav, tgate.Button{Text: strconv.Itoa(pageIdx+2) + "/" + strconv.Itoa(totalPages) + " ›", CallbackData: "dp:" + strconv.Itoa(pageIdx+1)})
+		}
+		if len(nav) > 0 {
+			rows = append(rows, nav)
 		}
 	}
 	if len(devs) > 0 {
@@ -396,7 +449,7 @@ func (b *Bot) devices(ctx context.Context, w *words, u db.User, cmd string, id i
 	if _, _, ok := b.deviceOffer(ctx, u.ID); ok {
 		rows = append(rows, []tgate.Button{{Text: w.buyDevice, CallbackData: "e:d"}})
 	}
-	if text, ok := b.devicesText(ctx, w, u, devs, used, rules, waiting, notice, now); ok {
+	if text, ok := b.devicesTextWithCount(ctx, w, u, pageDevs, start, len(devs), devLabel, used, rules, waiting, notice, now); ok {
 		return text, &tgate.Keyboard{InlineKeyboard: append(rows, back)}
 	}
 	return strings.Join(lines, "\n"), &tgate.Keyboard{InlineKeyboard: append(rows, back)}
@@ -416,12 +469,19 @@ func deviceName(w *words, d db.BoundDevice) string {
 	return w.device
 }
 
-func (b *Bot) act(ctx context.Context, chat int64, data string) (screen, notice string) {
+func (b *Bot) act(ctx context.Context, cfg Config, chat int64, data string) (screen, notice string) {
 	cmd, arg, _ := strings.Cut(data, ":")
 	id, _ := strconv.ParseInt(arg, 10, 64)
+	// Enforce channel gate before running mutating actions (except ungated payment flows xu/ru).
+	switch cmd {
+	case "du", "rn", "rd", "u", "su":
+		if !b.passes(ctx, cfg, chat, false) {
+			return "m", ""
+		}
+	}
 	switch cmd {
 	case "du":
-		w := wordsFor(b.config(ctx).Lang)
+		w := wordsFor(cfg.Lang)
 		_, u, ok := b.subs(ctx, chat)
 		if !ok {
 			return "m", ""
@@ -437,7 +497,10 @@ func (b *Bot) act(ctx context.Context, chat int64, data string) (screen, notice 
 				b.d.Log.Info("telegram: subscriber unbound a device", "user", u.ID, "device", id)
 				return "d", fmt.Sprintf(w.unbound, deviceName(w, d))
 			case errors.Is(err, domain.ErrUnbindCooldown):
-				st, _ := b.d.Backend.UnbindState(ctx, u.ID)
+				st, err := b.d.Backend.UnbindState(ctx, u.ID)
+				if err != nil || st.Next.IsZero() {
+					return "d", w.unbindFailed
+				}
 				return "d", fmt.Sprintf(w.wait, b.when(w, st.Next))
 			case errors.Is(err, domain.ErrNotFound):
 				return "d", ""
@@ -450,8 +513,8 @@ func (b *Bot) act(ctx context.Context, chat int64, data string) (screen, notice 
 		}
 		return "d", ""
 	case "rn":
-		return b.reissueAct(ctx, chat, id)
-	case "u", "xu", "su":
+		return b.reissueAct(ctx, cfg.Lang, chat, id)
+	case "u", "xu", "su", "ru":
 		list, _, _ := b.subs(ctx, chat)
 		for _, s := range list {
 			if s.ID == id {
@@ -461,12 +524,14 @@ func (b *Bot) act(ctx context.Context, chat int64, data string) (screen, notice 
 					return "x", ""
 				case "su":
 					return "s", ""
+				case "ru":
+					return "r", ""
 				}
 			}
 		}
 		return "m", ""
 	case "rd":
-		w := wordsFor(b.config(ctx).Lang)
+		w := wordsFor(cfg.Lang)
 		list, _, _ := b.subs(ctx, chat)
 		for _, s := range list {
 			if s.ID != id {

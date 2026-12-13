@@ -104,6 +104,42 @@ func numbered(s string, want []string) string {
 	})
 }
 
+// hasStrayPercent reports whether s contains a '%' outside valid '%%', positional verbs,
+// or standalone numbered placeholders (%1..%9 not followed by digits/letters) that would
+// cause fmt.Sprintf to emit %!(NOVERB) / %!s(BADINDEX) at runtime.
+func hasStrayPercent(s string, allowNumbered bool) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		if i+1 >= len(s) {
+			return true
+		}
+		next := s[i+1]
+		if next == '%' {
+			i++
+			continue
+		}
+		if next == '[' {
+			return true
+		}
+		if allowNumbered && next >= '1' && next <= '9' {
+			// Standalone %1..%9 must not be followed by another digit or ASCII letter (e.g. %100, %10s).
+			if i+2 < len(s) && ((s[i+2] >= '0' && s[i+2] <= '9') || (s[i+2] >= 'a' && s[i+2] <= 'z') || (s[i+2] >= 'A' && s[i+2] <= 'Z')) {
+				return true
+			}
+			i++
+			continue
+		}
+		if loc := verbRe.FindStringIndex(s[i:]); loc != nil && loc[0] == 0 {
+			i += loc[1] - 1
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // CheckTexts says what the page may not save: an unknown text, one too long, or a built-in
 // one whose values are not the built-in's: either its %s and %d in their order, or values by
 // number (%1, %2…), in any order, some of them left out but at least one kept.
@@ -121,10 +157,16 @@ func CheckTexts(s *plus.Settings) error {
 		}
 		want := verbs(*builtinTexts[i].field(&ru))
 		if nums, ok := numbers(v); ok {
+			if hasStrayPercent(v, true) {
+				return &plus.FieldError{Field: "texts." + k, Message: "некорректный знак % в тексте: для буквального процента пишите %%"}
+			}
 			if err := checkNumbered(k, v, nums, len(want)); err != nil {
 				return err
 			}
 			continue
+		}
+		if len(want) > 0 && hasStrayPercent(v, false) {
+			return &plus.FieldError{Field: "texts." + k, Message: "некорректный знак % в тексте: для буквального процента пишите %%"}
 		}
 		if got := verbs(v); !slices.Equal(got, want) {
 			msg := "в тексте не должно быть %s и %d: бот ничего туда не подставляет"

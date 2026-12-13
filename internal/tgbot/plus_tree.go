@@ -65,27 +65,134 @@ func (s subsOf) status(now time.Time) string {
 
 func (s subsOf) count() int { return max(len(s.list), s.n) }
 
+func (b *Bot) actionAllowed(a plus.Action, s subsOf, now time.Time) bool {
+	if a.Status != "" && a.Status != s.status(now) {
+		return false
+	}
+	if len(a.Tariffs) > 0 && !slices.Contains(a.Tariffs, s.tariff) {
+		return false
+	}
+	switch a.Subs {
+	case "one":
+		if !s.ok || s.count() != 1 {
+			return false
+		}
+	case "many":
+		if !s.ok || s.count() < 2 {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *Bot) screenRoot(m *plus.Menu, s subsOf, now time.Time) string {
+	if !s.ok {
+		return m.Welcome
+	}
+	if m.Expired != "" && s.status(now) == "expired" {
+		return m.Expired
+	}
+	return m.Main
+}
+
+// canOpenScreen verifies that targetID is reachable for the subscriber's current state/tariff/sub count
+// (either from their permitted menu root or via a matching button in active automations/builtins/hooks),
+// preventing crafted k:<id> callbacks from bypassing Welcome/Expired isolation or Status/Tariffs/Subs gates.
+func (b *Bot) canOpenScreen(ctx context.Context, m *plus.Menu, targetID string, s subsOf, now time.Time) bool {
+	root := b.screenRoot(m, s, now)
+	if targetID == root {
+		return true
+	}
+	// Load tariff once lazily if any screen/automation button filters by tariff.
+	tariffLoaded := false
+	ensureTariff := func(rows [][]plus.Action) {
+		if !tariffLoaded && s.ok && needsTariff(rows) {
+			s.tariff = b.tariffName(ctx, s.u.TariffID.Int64, s.u.TariffID.Valid)
+			tariffLoaded = true
+		}
+	}
+	visited := map[string]bool{}
+	queue := []string{}
+	if root != "" {
+		visited[root] = true
+		queue = append(queue, root)
+	}
+	// Also seed screens reachable via permitted buttons in active automations/hooks/builtins.
+	if b.x != nil && b.x.e.Auto != nil {
+		auto := b.x.e.Auto.Get()
+		seedRows := func(rows [][]plus.Action) {
+			ensureTariff(rows)
+			for _, r := range rows {
+				for _, a := range r {
+					if a.Do == "screen" && a.To != "" && !visited[a.To] && b.actionAllowed(a, s, now) {
+						visited[a.To] = true
+						queue = append(queue, a.To)
+					}
+				}
+			}
+		}
+		for _, r := range auto.Rules {
+			if r.On {
+				seedRows(r.Message.Rows)
+			}
+		}
+		for _, h := range auto.Hooks {
+			if h.On {
+				seedRows(h.Message.Rows)
+			}
+		}
+		for _, bi := range auto.Builtin {
+			if bi.Mode == "own" {
+				seedRows(bi.Message.Rows)
+			}
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == targetID {
+			return true
+		}
+		sc, ok := m.Screen(cur)
+		if !ok {
+			continue
+		}
+		ensureTariff(sc.Rows)
+		for _, r := range sc.Rows {
+			for _, a := range r {
+				if a.Do == "screen" && a.To != "" && !visited[a.To] && b.actionAllowed(a, s, now) {
+					if a.To == targetID {
+						return true
+					}
+					visited[a.To] = true
+					queue = append(queue, a.To)
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (b *Bot) treeFor(ctx context.Context, cfg Config, w *words, chat int64, cmd, arg, notice string, s subsOf) (menuPage, bool) {
 	if b.x == nil || b.x.e.Menu == nil {
 		return menuPage{}, false
 	}
 	m := b.x.e.Menu.Get()
+	if !m.Active() {
+		return menuPage{}, false
+	}
+	now := b.d.Now()
 	if cmd == treeCode {
 		id, from, _ := strings.Cut(arg, ":")
-		if sc, ok := m.Screen(id); ok {
+		if sc, ok := m.Screen(id); ok && b.canOpenScreen(ctx, m, sc.ID, s, now) {
 			return b.drawTree(ctx, cfg, w, chat, m, sc, from, notice, s)
 		}
 		cmd = "m"
 	}
-	if cmd != "m" && cmd != "" || !m.Active() {
+	if cmd != "m" && cmd != "" {
 		return menuPage{}, false
 	}
-	root := m.Main
-	if !s.ok {
-		root = m.Welcome
-	} else if m.Expired != "" && s.status(b.d.Now()) == "expired" {
-		root = m.Expired
-	}
+	root := b.screenRoot(m, s, now)
 	if sc, ok := m.Screen(root); ok {
 		return b.drawTree(ctx, cfg, w, chat, m, sc, "", notice, s)
 	}
@@ -124,7 +231,7 @@ func (b *Bot) drawTree(ctx context.Context, cfg Config, w *words, chat int64, m 
 	}
 	if media != nil {
 		plain := html.UnescapeString(htmlTagRe.ReplaceAllString(out, ""))
-		if utf8.RuneCountInString(plain) > plus.MaxPhotoText {
+		if utf16Len(plain) > telegramMaxCaptionUTF16 {
 			media = nil
 		}
 	}
@@ -347,9 +454,11 @@ func (b *Bot) onFresh(ctx context.Context, q *tgate.CallbackQuery, data string) 
 	if !b.d.Guard.AllowFreshButton(chat) {
 		return
 	}
-	screen, notice := b.act(ctx, chat, data)
+	cfg := b.config(ctx)
+	screen, notice := b.act(ctx, cfg, chat, data)
+	page := b.screen(ctx, cfg, chat, screen, notice)
 	b.d.Outbox.Reply(chat, "menu:"+strconv.FormatInt(chat, 10), 1, func(ctx context.Context, c *tgate.Client) error {
-		return b.replaceMenu(ctx, c, chat, b.screen(ctx, b.config(ctx), chat, screen, notice))
+		return b.replaceMenu(ctx, c, chat, page)
 	})
 }
 
@@ -368,14 +477,20 @@ func (b *Bot) seen(up tgate.Update) {
 }
 
 func (b *Bot) AnswerAll(ctx context.Context, ups []tgate.Update) {
+	perChat := make(map[int64]int, len(ups))
 	for _, up := range ups {
 		q := up.CallbackQuery
 		if q == nil || q.Message == nil || q.From.IsBot || !isPrivateChat(q.Message.Chat) {
 			continue
 		}
-		if b.d.Guard != nil && b.d.Guard.IsRateLimited(q.Message.Chat.ID) {
+		chatID := q.Message.Chat.ID
+		if perChat[chatID] >= 3 {
 			continue
 		}
+		if b.d.Guard != nil && b.d.Guard.IsRateLimited(chatID) {
+			continue
+		}
+		perChat[chatID]++
 		b.answer(ctx, q.ID)
 	}
 }
@@ -424,7 +539,13 @@ func (b *Bot) answerNow(ctx context.Context, id string) {
 	err := b.d.Client.Answer(ctx, id, "")
 	var ae *tgate.APIError
 	if err != nil && !errors.As(err, &ae) && ctx.Err() == nil {
-		time.Sleep(500 * time.Millisecond)
+		t := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
 		err = b.d.Client.Answer(ctx, id, "")
 	}
 	if err != nil && ctx.Err() == nil {
@@ -436,13 +557,24 @@ func (b *Bot) answerNow(ctx context.Context, id string) {
 	}
 }
 
-// onTagged counts unique & total presses for validated tags only, then opens the target screen.
+// onTagged counts unique & total presses for validated tags only (after fresh-button throttle),
+// then opens the target screen.
 func (b *Bot) onTagged(ctx context.Context, q *tgate.CallbackQuery, rest string) {
+	chat := q.Message.Chat.ID
+	b.answer(ctx, q.ID)
+	if !b.d.Guard.AllowFreshButton(chat) {
+		return
+	}
 	tag, data, _ := strings.Cut(rest, ":")
 	if b.x != nil && b.x.e.Stats != nil && plus.ValidStatTag(tag) {
-		b.x.e.Stats.Pressed(tag, q.Message.Chat.ID)
+		b.x.e.Stats.Pressed(tag, chat)
 	}
-	b.onFresh(ctx, q, data)
+	cfg := b.config(ctx)
+	screen, notice := b.act(ctx, cfg, chat, data)
+	page := b.screen(ctx, cfg, chat, screen, notice)
+	b.d.Outbox.Reply(chat, "menu:"+strconv.FormatInt(chat, 10), 1, func(ctx context.Context, c *tgate.Client) error {
+		return b.replaceMenu(ctx, c, chat, page)
+	})
 }
 
 func canCopy(link string) bool { return tgate.SafeURL(link) && utf8.RuneCountInString(link) <= 256 }

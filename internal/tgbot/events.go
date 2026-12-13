@@ -17,6 +17,15 @@ func gone(err error) bool {
 	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, domain.ErrNotFound) || errors.Is(err, ErrNotTalking)
 }
 
+func (b *Bot) invalidateUser(ctx context.Context, userID int64) {
+	if userID <= 0 {
+		return
+	}
+	if inv, ok := b.d.Backend.(interface{ Invalidate(context.Context, int64) }); ok {
+		inv.Invalidate(ctx, userID)
+	}
+}
+
 func (b *Bot) HandleEvent(ctx context.Context, e events.Event) error {
 	switch e.Type {
 	case events.PaymentPaid, events.PaymentRefunded:
@@ -24,6 +33,8 @@ func (b *Bot) HandleEvent(ctx context.Context, e events.Event) error {
 		if err := json.Unmarshal(e.Data, &p); err != nil || e.TgID == 0 {
 			return nil
 		}
+		// Evict any 2-second SDK card cache so payment/refund notices show fresh expiry & device limits.
+		b.invalidateUser(ctx, e.UserID)
 		var u db.User
 		if e.UserID != 0 {
 			var err error
@@ -58,6 +69,7 @@ func (b *Bot) HandleEvent(ctx context.Context, e events.Event) error {
 		if e.TgID == 0 {
 			return nil
 		}
+		b.invalidateUser(ctx, e.UserID)
 		var n events.Notice
 		_ = json.Unmarshal(e.Data, &n)
 		kind := noticeKind(e.Type, n.Days)
@@ -74,12 +86,18 @@ func (b *Bot) HandleEvent(ctx context.Context, e events.Event) error {
 		if b.autoEvent(ctx, e, u) {
 			return nil
 		}
-		cfg := b.config(ctx)
-		now := b.d.Now()
-		if b.ownBuiltin(ctx, kind, e.TgID, b.noticeVars(ctx, wordsFor(cfg.Lang), e.TgID, u), true) {
+		bi := b.builtinOf(kind)
+		if bi.Mode == "off" {
 			return nil
 		}
-		text, kb := b.noticeMessage(ctx, cfg, wordsFor(cfg.Lang), u, kind, now)
+		cfg := b.config(ctx)
+		w := wordsFor(cfg.Lang)
+		now := b.d.Now()
+		if bi.Mode == "own" {
+			b.ownBuiltin(ctx, kind, e.TgID, u.ID, b.noticeVars(ctx, w, e.TgID, u), true)
+			return nil
+		}
+		text, kb := b.noticeMessage(ctx, cfg, w, u, kind, now)
 		silent, chat := cfg.QuietNight && night(now), e.TgID
 		b.d.Outbox.Notice(chat, func(ctx context.Context, c *tgate.Client) error {
 			_, err := c.Send(ctx, chat, text, kb, silent)
@@ -91,6 +109,9 @@ func (b *Bot) HandleEvent(ctx context.Context, e events.Event) error {
 
 // WebhookMessage delivers the administrator's custom reaction to a signed Mikan webhook.
 func (b *Bot) WebhookMessage(ctx context.Context, e events.Event) error {
+	if b.x == nil || b.x.e.Auto == nil {
+		return nil
+	}
 	rule, ok := b.x.e.Auto.Get().Hooks[e.Type]
 	if !ok || !rule.On {
 		return nil

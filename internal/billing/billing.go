@@ -210,7 +210,11 @@ func DescribeOffer(o Offer, lang string) string {
 	if forever {
 		hi = 0
 	}
-	return TermLabel(o.Tariff, lo, lang) + " – " + TermLabel(o.Tariff, hi, lang) + " · " + DescribeLimits(o.Tariff, lang)
+	loLabel, hiLabel := TermLabel(o.Tariff, lo, lang), TermLabel(o.Tariff, hi, lang)
+	if loLabel == hiLabel {
+		return loLabel + " · " + DescribeLimits(o.Tariff, lang)
+	}
+	return loLabel + " – " + hiLabel + " · " + DescribeLimits(o.Tariff, lang)
 }
 
 // DescribeLimits is what tariff t gives whatever the term: "100 GB · 3 devices".
@@ -224,7 +228,12 @@ func DescribeLimits(t db.Tariff, lang string) string {
 	}
 	parts := []string{}
 	if t.TrafficLimit.Valid {
-		parts = append(parts, fmt.Sprintf(pick("%d ГБ", "%d GB"), t.TrafficLimit.Int64>>30))
+		if t.TrafficLimit.Int64 > 0 && t.TrafficLimit.Int64 < domain.GiB {
+			mb := max(int64(1), t.TrafficLimit.Int64>>20)
+			parts = append(parts, fmt.Sprintf(pick("%d МБ", "%d MB"), mb))
+		} else {
+			parts = append(parts, fmt.Sprintf(pick("%s ГБ", "%s GB"), gigabytes(t.TrafficLimit.Int64, en)))
+		}
 	} else {
 		parts = append(parts, pick("трафик без лимита", "unlimited traffic"))
 	}

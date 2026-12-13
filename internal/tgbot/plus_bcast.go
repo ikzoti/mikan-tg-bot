@@ -26,18 +26,25 @@ const (
 )
 
 func (b *Bot) Holds(ctx context.Context) bool {
+	if b.x == nil {
+		return true
+	}
 	r := b.bc()
 	r.mu.Lock()
-	if time.Since(r.holdAt) < holderTTL {
+	if !r.holdAt.IsZero() && time.Since(r.holdAt) < holderTTL {
 		h := r.holds
 		r.mu.Unlock()
 		return h
 	}
+	prevHolds, hasPrev := r.holds, !r.holdAt.IsZero()
 	r.mu.Unlock()
 	_, err := b.d.Client.Me(ctx)
 	var ae *tgate.APIError
 	h := !(errors.As(err, &ae) && ae.Code == 401)
 	if err != nil && h {
+		if hasPrev {
+			return prevHolds
+		}
 		return true
 	}
 	r.mu.Lock()
@@ -90,6 +97,9 @@ func matchesTariffs(subs []plus.Sub, tariffs []string, onlyActive bool) bool {
 
 // AudienceFiltered returns recipients matching both audience key and optional tariff filter.
 func (b *Bot) AudienceFiltered(key string, tariffs []string) ([]int64, error) {
+	if b.x == nil || b.x.e.Chats == nil {
+		return nil, ErrBroadcastNone
+	}
 	e := b.x.e
 	aud, ok := plus.AudienceOf(key)
 	if !ok {
@@ -135,7 +145,7 @@ func (b *Bot) AudienceFiltered(key string, tariffs []string) ([]int64, error) {
 		out = append(out, tg)
 	}
 	blocked := map[int64]bool{}
-	e.Chats.Each(func(tg int64, ch plus.Chat) {
+	e.Chats.EachLight(func(tg int64, ch *plus.Chat) {
 		if ch.Blocked != 0 {
 			blocked[tg] = true
 			return
@@ -156,17 +166,60 @@ func (b *Bot) Audience(key string) ([]int64, error) {
 }
 
 func (b *Bot) AudienceCounts() (map[string]int, bool) {
-	out := map[string]int{}
-	ok := true
-	for _, a := range plus.Audiences {
-		to, err := b.Audience(a.Key)
-		if err != nil {
-			ok = false
-			continue
-		}
-		out[a.Key] = len(to)
+	if b.x == nil || b.x.e.Chats == nil {
+		return map[string]int{}, false
 	}
-	return out, ok
+	e := b.x.e
+	var byTg map[int64][]plus.Sub
+	usersOK := false
+	if e.Users != nil {
+		var at time.Time
+		var err error
+		byTg, at, err = e.Users.Snapshot()
+		usersOK = err == nil && !at.IsZero()
+	}
+	// Single-pass count over all chats + subscribers without deep-cloning or sorting.
+	seen := map[int64]bool{}
+	blocked := map[int64]bool{}
+	var nAll, nActive, nExpired, nNone int
+	count := func(tg int64) {
+		if seen[tg] {
+			return
+		}
+		seen[tg] = true
+		nAll++
+		if !usersOK {
+			return
+		}
+		subs := byTg[tg]
+		switch {
+		case len(subs) == 0:
+			nNone++
+		case plus.Has(subs):
+			nActive++
+		default:
+			nExpired++
+		}
+	}
+	e.Chats.EachLight(func(tg int64, ch *plus.Chat) {
+		if ch.Blocked != 0 {
+			blocked[tg] = true
+			return
+		}
+		count(tg)
+	})
+	for tg := range byTg {
+		if !blocked[tg] {
+			count(tg)
+		}
+	}
+	out := map[string]int{"all": nAll}
+	if usersOK {
+		out["active"] = nActive
+		out["expired"] = nExpired
+		out["none"] = nNone
+	}
+	return out, usersOK
 }
 
 // AudienceEstimate computes the exact recipient count for a specific audience + tariff filter.
@@ -239,6 +292,9 @@ func (b *Bot) begin(ctx context.Context, j *plus.Broadcast) error {
 
 // CancelBroadcast immediately halts a running or scheduled broadcast and purges queued bulk sends.
 func (b *Bot) CancelBroadcast(ctx context.Context) (*plus.Broadcast, error) {
+	if b.x == nil || b.x.e.Broadcasts == nil {
+		return nil, ErrBroadcastNone
+	}
 	r := b.bc()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -331,9 +387,15 @@ func (b *Bot) bcastStep(ctx context.Context, cleaned *bool) (bool, error) {
 			return true, nil
 		}
 		if err := b.begin(ctx, j); err != nil {
-			j.State, j.Finished, j.Error = plus.BcastCancelled, b.d.Now().Unix(), err.Error()
+			if errors.Is(err, ErrBroadcastEmpty) {
+				j.State, j.Finished, j.Error = plus.BcastCancelled, b.d.Now().Unix(), err.Error()
+				doneErr := st.Done(ctx, j)
+				r.mu.Unlock()
+				return false, doneErr
+			}
+			// Transient error (e.g. users snapshot still loading / KV hiccup): retry on next step.
 			r.mu.Unlock()
-			return false, st.Done(ctx, j)
+			return true, err
 		}
 		if err := st.Save(ctx, j); err != nil {
 			r.mu.Unlock()
@@ -395,11 +457,19 @@ func (p *progress) put(j *plus.Broadcast) {
 }
 
 func (b *Bot) sendJob(ctx context.Context, j *plus.Broadcast) error {
+	st := b.x.e.Broadcasts
+	r := b.bc()
+	// Handle cancellation even if the bot is currently paused due to !Holds.
+	if r.cancel.Load() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		j.State, j.Finished = plus.BcastCancelled, b.d.Now().Unix()
+		j.Ahead = nil
+		return st.Done(ctx, j)
+	}
 	if !b.Holds(ctx) {
 		return nil
 	}
-	st := b.x.e.Broadcasts
-	r := b.bc()
 	pm := b.prepareMsg(ctx, j.Message, "b."+j.ID)
 	w := wordsFor(b.config(ctx).Lang)
 	var byTg map[int64][]plus.Sub
@@ -438,7 +508,13 @@ func (b *Bot) sendJob(ctx context.Context, j *plus.Broadcast) error {
 	save := func() {
 		j.Sent, j.Failed, j.Blocked = int(sent.Load()), int(failed.Load()), int(blocked.Load())
 		prog.put(j)
-		_ = st.Save(ctx, j)
+		sctx := ctx
+		var cancel context.CancelFunc
+		if sctx.Err() != nil {
+			sctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+		}
+		_ = st.Save(sctx, j)
 	}
 	lastSave := time.Now()
 	stop := func() bool { return ctx.Err() != nil || r.cancel.Load() || lost.Load() }
@@ -446,10 +522,12 @@ func (b *Bot) sendJob(ctx context.Context, j *plus.Broadcast) error {
 	pollTimer := time.NewTimer(100 * time.Millisecond)
 	defer pollTimer.Stop()
 
+	var fetchErr error
 	for n := prog.next / plus.BcastChunk; n < j.Chunks && !stop(); n++ {
 		to, err := st.Recipients(ctx, j, n)
 		if err != nil {
-			return err
+			fetchErr = err
+			break
 		}
 		for i, tg := range to {
 			idx := n*plus.BcastChunk + i
@@ -470,13 +548,13 @@ func (b *Bot) sendJob(ctx context.Context, j *plus.Broadcast) error {
 			if stop() {
 				break
 			}
-			sub := pickSub(byTg[tg])
+			sub := pickSubFor(byTg[tg], j.Audience, j.Tariffs)
 			inFlight.Add(1)
 			delivery := pm
 			if sub != nil {
 				delivery.subject = sub.ID
 			}
-			b.queueAdmin(tg, delivery, b.msgVars(w, pm.brand, tg, sub), sub != nil && sub.Works(), "bulk", doneOf(idx))
+			b.queueAdmin(tg, delivery, b.msgVars(w, pm.brand, tg, sub), sub != nil, "bulk", doneOf(idx))
 		}
 	}
 	if r.cancel.Load() && b.d.Outbox != nil {
@@ -486,6 +564,7 @@ func (b *Bot) sendJob(ctx context.Context, j *plus.Broadcast) error {
 		pollTimer.Reset(100 * time.Millisecond)
 		select {
 		case <-b.d.Outbox.Stopped():
+			save()
 			return nil
 		case <-ctx.Done():
 		case <-pollTimer.C:
@@ -498,6 +577,10 @@ func (b *Bot) sendJob(ctx context.Context, j *plus.Broadcast) error {
 	if ctx.Err() != nil {
 		save()
 		return nil
+	}
+	if fetchErr != nil && !r.cancel.Load() {
+		save()
+		return fetchErr
 	}
 	if lost.Load() && !r.cancel.Load() {
 		save()
@@ -529,4 +612,29 @@ func pickSub(subs []plus.Sub) *plus.Sub {
 		return &subs[0]
 	}
 	return nil
+}
+
+// pickSubFor prefers a subscription matching the broadcast's audience and tariff filter.
+func pickSubFor(subs []plus.Sub, audience string, tariffs []string) *plus.Sub {
+	if len(tariffs) > 0 {
+		for i := range subs {
+			if audience == "active" && !subs[i].Works() {
+				continue
+			}
+			if audience == "expired" && subs[i].Works() {
+				continue
+			}
+			if slices.Contains(tariffs, subs[i].TariffName) {
+				return &subs[i]
+			}
+		}
+	}
+	if audience == "expired" {
+		for i := range subs {
+			if !subs[i].Works() {
+				return &subs[i]
+			}
+		}
+	}
+	return pickSub(subs)
 }

@@ -111,8 +111,8 @@ func (b *Bot) reissueConfirm(ctx context.Context, w *words, u db.User) (string, 
 
 // reissueAct is the tap "rn:<user>": a new link for that subscription of the account, and
 // the connect screen with it. Only a subscription of the account is touched.
-func (b *Bot) reissueAct(ctx context.Context, chat, id int64) (screen, notice string) {
-	w := wordsFor(b.config(ctx).Lang)
+func (b *Bot) reissueAct(ctx context.Context, lang string, chat, id int64) (screen, notice string) {
+	w := wordsFor(lang)
 	lw := linkWordsFor(w)
 	list, _, _ := b.subs(ctx, chat)
 	for _, s := range list {
@@ -127,7 +127,10 @@ func (b *Bot) reissueAct(ctx context.Context, chat, id int64) (screen, notice st
 			b.d.Log.Info("telegram: the subscriber reissued their link", "user", id)
 			return "c", lw.done
 		case errors.Is(err, domain.ErrReissueCooldown):
-			st, _ := b.d.Backend.ReissueState(ctx, id)
+			st, err := b.d.Backend.ReissueState(ctx, id)
+			if err != nil || st.Next.IsZero() {
+				return "s", lw.failed
+			}
 			return "s", fmt.Sprintf(lw.wait, b.in(w, st.Next))
 		case errors.Is(err, domain.ErrReissueOff):
 			return "s", lw.off

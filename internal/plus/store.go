@@ -62,7 +62,7 @@ func (s *Store) Load(ctx context.Context) error {
 	if s.loaded.Load() && ver > 0 && ver == s.ver {
 		return nil
 	}
-	var next Settings
+	next := Default()
 	if err := json.Unmarshal(b, &next); err != nil {
 		return err
 	}
@@ -100,6 +100,27 @@ func (s *Store) Run(ctx context.Context) {
 		case <-timer.C:
 		}
 	}
+}
+
+// Validate normalizes and validates next (including custom text checks and the 64 KiB KV cap) without saving.
+func (s *Store) Validate(next Settings) error {
+	next.Normalize()
+	if err := next.Valid(); err != nil {
+		return err
+	}
+	if s.check != nil {
+		if err := s.check(&next); err != nil {
+			return err
+		}
+	}
+	b, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	if len(b) > 64<<10 {
+		return &FieldError{"", "настройки превысили лимит KV панели (64 КБ)"}
+	}
+	return nil
 }
 
 func (s *Store) Save(ctx context.Context, next Settings) (*Settings, error) {

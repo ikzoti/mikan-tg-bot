@@ -2,6 +2,7 @@ package plus
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -258,7 +259,11 @@ func (m *Message) Valid(field, where string) error {
 }
 
 func httpsURL(s string) bool {
-	return strings.HasPrefix(s, "https://") && len(s) > len("https://") && len(s) <= 1024 && !strings.ContainsAny(s, " \r\n\t")
+	if len(s) > 1024 || strings.ContainsAny(s, " \r\n\t") {
+		return false
+	}
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
 func (a *Auto) Rule(id string) (Rule, bool) {

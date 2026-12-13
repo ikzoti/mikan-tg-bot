@@ -35,6 +35,9 @@ func (c *Config) Normalize() {
 	if c.MsgRate <= 0 {
 		c.MsgRate = 1.5
 	}
+	if c.MsgRate < 0.1 {
+		c.MsgRate = 0.1
+	}
 	if c.MsgRate > 20 {
 		c.MsgRate = 20
 	}
@@ -291,15 +294,22 @@ func (g *Guard) maybeGC(now time.Time) {
 func (g *Guard) evictOneUser(now time.Time) {
 	idleCutoff := now.Add(-time.Minute)
 	var victim int64
+	var victimRefilled bool
 	found := false
 	checked := 0
+	burst := float64(g.cfg.MsgBurst)
 	for id, b := range g.users {
-		if b.last.Before(idleCutoff) {
+		tokens := b.tokens
+		if dt := now.Sub(b.last).Seconds(); dt > 0 {
+			tokens = min(burst, tokens+dt*g.cfg.MsgRate)
+		}
+		refilled := tokens >= burst
+		if refilled && b.last.Before(idleCutoff) {
 			delete(g.users, id)
 			return
 		}
-		if !found || b.last.Before(g.users[victim].last) {
-			victim, found = id, true
+		if !found || (refilled && !victimRefilled) || (refilled == victimRefilled && b.last.Before(g.users[victim].last)) {
+			victim, victimRefilled, found = id, refilled, true
 		}
 		checked++
 		if checked >= 32 {
@@ -314,6 +324,7 @@ func (g *Guard) evictOneUser(now time.Time) {
 func (g *Guard) evictOneLink(cutoff time.Time) {
 	var victim int64
 	var oldest time.Time
+	var victimThrottled bool
 	checked := 0
 	for id, hist := range g.links {
 		if len(hist) == 0 || hist[len(hist)-1].Before(cutoff) {
@@ -321,8 +332,10 @@ func (g *Guard) evictOneLink(cutoff time.Time) {
 			return
 		}
 		last := hist[len(hist)-1]
-		if oldest.IsZero() || last.Before(oldest) {
-			victim, oldest = id, last
+		throttled := len(hist) >= g.cfg.LinkMaxAttempts
+		// Prefer evicting non-throttled users before resetting active brute-force limits.
+		if victim == 0 || (!throttled && victimThrottled) || (throttled == victimThrottled && last.Before(oldest)) {
+			victim, oldest, victimThrottled = id, last, throttled
 		}
 		checked++
 		if checked >= 32 {

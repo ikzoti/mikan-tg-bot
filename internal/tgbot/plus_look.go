@@ -201,6 +201,11 @@ func (b *Bot) dress(method string, body []byte) ([]byte, bool) {
 	if !set.Look.On || (len(set.Look.Icons) == 0 && len(set.Look.Emoji) == 0) {
 		return nil, false
 	}
+	hasMarkup := len(set.Look.Icons) > 0 && bytes.Contains(body, []byte(`"reply_markup"`))
+	hasEmoji := len(set.Look.Emoji) > 0 && bytes.Contains(body, []byte(`"HTML"`))
+	if !hasMarkup && !hasEmoji {
+		return nil, false
+	}
 	var in map[string]any
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
@@ -273,7 +278,7 @@ func dressButton(btn map[string]any, key string, set *plus.Settings) bool {
 }
 
 var codeKeys = map[string]string{
-	"m": "home", "s": "sub", "d": "devices", "c": "connect", "qr": "qr", "r": "renew", "w": "subs",
+	"m": "home", "s": "sub", "d": "devices", "dp": "devices", "c": "connect", "qr": "qr", "r": "renew", "ru": "renew", "w": "subs",
 	"b": "buy", "tr": "trial", "fp": "free", "x": "traffic", "xu": "traffic", "xk": "package",
 	"e": "buy_device", "ep": "pay",
 	"rl": "newlink", "rm": "remove", "rd": "confirm", "rn": "confirm", "du": "confirm", "ta": "confirm",
@@ -315,12 +320,13 @@ func (lc *lookCtx) key(btn map[string]any) string {
 		return codeKeys[cmd]
 	}
 	if u, ok := btn["url"].(string); ok {
+		payPrefix := strings.TrimSpace(strings.SplitN(w.payButton, "%", 2)[0])
 		switch {
 		case u == lc.support:
 			return "support"
 		case lc.urls[u] != "":
 			return "btn:" + lc.urls[u]
-		case strings.HasPrefix(text, strings.TrimSpace(strings.SplitN(w.payButton, "%", 2)[0])):
+		case payPrefix != "" && strings.HasPrefix(text, payPrefix):
 			return "payurl"
 		}
 		return ""
@@ -424,8 +430,17 @@ func emojifyCompiled(s string, ce *compiledEmoji) string {
 				for _, k := range cand {
 					if strings.HasPrefix(s[i:], k) {
 						content := k
-						if strings.HasPrefix(s[i+len(k):], "\uFE0F") {
+						nextIdx := i + len(k)
+						if strings.HasPrefix(s[nextIdx:], "\uFE0F") {
 							content += "\uFE0F"
+							nextIdx += len("\uFE0F")
+						}
+						// Never split ZWJ sequences, keycaps, or Fitzpatrick skin-tone modifiers.
+						if nextIdx < len(s) {
+							nextRune, _ := utf8.DecodeRuneInString(s[nextIdx:])
+							if nextRune == 0x200D || nextRune == 0x20E3 || (nextRune >= 0x1F3FB && nextRune <= 0x1F3FF) {
+								continue
+							}
 						}
 						out.WriteString(`<tg-emoji emoji-id="`)
 						out.WriteString(html.EscapeString(ce.ids[k]))

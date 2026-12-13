@@ -6,6 +6,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -39,7 +40,11 @@ func main() {
 	case ed25519.SeedSize:
 		priv = ed25519.NewKeyFromSeed(raw)
 	case ed25519.PrivateKeySize:
-		priv = ed25519.PrivateKey(raw)
+		derived := ed25519.NewKeyFromSeed(raw[:ed25519.SeedSize])
+		if !bytes.Equal(derived, raw) {
+			fail(fmt.Errorf("%s: public key half does not match seed", *env))
+		}
+		priv = derived
 	default:
 		fail(fmt.Errorf("%s: %d bytes, want 32 or 64", *env, len(raw)))
 	}

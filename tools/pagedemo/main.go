@@ -48,6 +48,8 @@ const harnessHTML = `<!doctype html>
 <iframe id="frame" sandbox="allow-scripts" src="/ui/index.html"></iframe>
 <script>
 window.addEventListener("message", async (ev) => {
+  const frame = document.getElementById("frame");
+  if (!frame || ev.source !== frame.contentWindow) return;
   const m = ev.data;
   if (!m || m.type !== "rpc") return;
   try {
@@ -189,7 +191,7 @@ func main() {
 		PanelNotify: func(context.Context) map[string]bool {
 			return map[string]bool{"expire_3d": true, "expire_1d": true, "expired": false, "traffic_90": true, "traffic_100": true}
 		},
-		Bot: &demoBot{jobs: jobs, chats: chats, users: users, log: log, holder: !*fresh},
+		Bot: &demoBot{ctx: ctx, jobs: jobs, chats: chats, users: users, log: log, holder: !*fresh},
 	})
 
 	outer := http.NewServeMux()
@@ -200,14 +202,26 @@ func main() {
 			return
 		}
 		// Inject demo token so the local harness works directly in any browser.
-		body, _ := io.ReadAll(r.Body)
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		req := r.Clone(r.Context())
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+tok)
 		addonHandler.ServeHTTP(w, req)
 	})
 
-	srv := &http.Server{Addr: *listen, Handler: outer, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Addr:              *listen,
+		Handler:           outer,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	go func() {
 		<-ctx.Done()
 		_ = srv.Close()
@@ -259,6 +273,8 @@ func (d *demoDiag) ClearDLQ(context.Context) error {
 }
 
 type demoBot struct {
+	mu     sync.Mutex
+	ctx    context.Context
 	jobs   *plus.Broadcasts
 	chats  *plus.Chats
 	users  *plus.Users
@@ -321,6 +337,8 @@ func (b *demoBot) StartBroadcast(ctx context.Context, j plus.Broadcast) (*plus.B
 	if err := j.Valid(); err != nil {
 		return nil, err
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if cur, _ := b.jobs.Job(ctx); cur.Active() {
 		return nil, fmt.Errorf("broadcast_busy")
 	}
@@ -337,11 +355,23 @@ func (b *demoBot) StartBroadcast(ctx context.Context, j plus.Broadcast) (*plus.B
 		return nil, err
 	}
 	if j.State == plus.BcastRunning {
+		runCtx := b.ctx
+		if runCtx == nil {
+			runCtx = context.Background()
+		}
 		go func(j plus.Broadcast) {
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
 			for j.Sent+j.Blocked < j.Total {
-				time.Sleep(100 * time.Millisecond)
-				cur, _ := b.jobs.Job(context.Background())
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+				}
+				b.mu.Lock()
+				cur, _ := b.jobs.Job(runCtx)
 				if cur == nil || cur.ID != j.ID || cur.State != plus.BcastRunning {
+					b.mu.Unlock()
 					return
 				}
 				if (j.Sent+j.Blocked)%17 == 16 {
@@ -349,16 +379,25 @@ func (b *demoBot) StartBroadcast(ctx context.Context, j plus.Broadcast) (*plus.B
 				} else {
 					j.Sent++
 				}
-				_ = b.jobs.Save(context.Background(), &j)
+				_ = b.jobs.Save(runCtx, &j)
+				b.mu.Unlock()
+			}
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			cur, _ := b.jobs.Job(runCtx)
+			if cur == nil || cur.ID != j.ID || cur.State != plus.BcastRunning {
+				return
 			}
 			j.State, j.Finished = plus.BcastDone, time.Now().Unix()
-			_ = b.jobs.Done(context.Background(), &j)
+			_ = b.jobs.Done(runCtx, &j)
 		}(j)
 	}
 	return &j, nil
 }
 
 func (b *demoBot) CancelBroadcast(ctx context.Context) (*plus.Broadcast, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	j, err := b.jobs.Job(ctx)
 	if err != nil || !j.Active() {
 		return j, err

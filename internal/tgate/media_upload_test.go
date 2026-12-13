@@ -168,3 +168,71 @@ func TestSafeMediaClientBlocksSSRF(t *testing.T) {
 		t.Fatal("downloadURL must block plain http://")
 	}
 }
+
+func TestSafeMediaClientHardeningAndForwardValidation(t *testing.T) {
+	extraBlocked := []string{
+		"64:ff9b::127.0.0.1",
+		"64:ff9b:1::10.0.0.1",
+		"2002:7f00:0001::1",
+		"2001::1",
+		"::ffff:127.0.0.1",
+		"::ffff:169.254.169.254",
+		"198.18.0.1",
+		"240.0.0.1",
+		"fec0::1",
+	}
+	for _, s := range extraBlocked {
+		if isPublicIP(net.ParseIP(s)) {
+			t.Fatalf("isPublicIP(%s) = true, want false", s)
+		}
+	}
+
+	// Non-443 port must be blocked by newSafeMediaClient even on a public IP literal.
+	hc := newSafeMediaClient()
+	if _, _, _, err := downloadURL(context.Background(), hc, "https://1.1.1.1:8443/pic.jpg", maxMediaUploadBytes); err == nil {
+		t.Fatal("expected non-443 port to be blocked")
+	}
+
+	// Filename sanitization prevents CRLF header injection and dangerous extensions.
+	gotSan := sanitizeUploadFilename("evil\"\r\nX-Inject: 1.jpg", "media.jpg")
+	if strings.ContainsAny(gotSan, "\r\n\"\\/") {
+		t.Fatalf("unsafe upload filename: %q", gotSan)
+	}
+	gotName := mediaFilename("photo", "https://cdn.example/evil.php", "image/jpeg", "image/jpeg")
+	if strings.ContainsAny(gotName, "\r\n\"\\/") || !strings.HasSuffix(gotName, ".jpg") {
+		t.Fatalf("expected .jpg extension for photo, got %q", gotName)
+	}
+
+	// Spoofed image/jpeg header with non-image body must be rejected for photo upload.
+	spoofHost := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write([]byte("not actually an image payload"))
+	}))
+	defer spoofHost.Close()
+	c := NewClient("http://127.0.0.1:1", "123456:SUPER_SECRET_BOT_TOKEN", nil)
+	c.mediaHC = spoofHost.Client()
+	if _, _, err := c.fetchMedia(context.Background(), "photo", spoofHost.URL+"/fake.jpg"); err == nil {
+		t.Fatal("expected spoofed image/jpeg payload to be rejected")
+	}
+
+	// isFileIDError must not treat caption-length errors as stale file_id.
+	if isFileIDError(&APIError{Code: 400, Description: "Bad Request: MEDIA_CAPTION_TOO_LONG"}) {
+		t.Fatal("MEDIA_CAPTION_TOO_LONG must not be classified as a file_id error")
+	}
+	if !isFileIDError(&APIError{Code: 400, Description: "Bad Request: wrong file identifier/HTTP URL specified"}) {
+		t.Fatal("wrong file identifier must be classified as a file_id error")
+	}
+
+	// Forward validates method name and never leaks bot token in errors.
+	if _, _, err := c.Forward(context.Background(), "../sendMessage", "application/json", nil); err == nil {
+		t.Fatal("expected path-traversal method to be rejected")
+	}
+	if _, _, err := c.Forward(context.Background(), "getMe", "application/json", nil); err == nil || strings.Contains(err.Error(), "SUPER_SECRET_BOT_TOKEN") {
+		t.Fatalf("Forward error leaked bot token or unexpectedly succeeded: %v", err)
+	}
+
+	// PlainText must not strip text after literal '<'.
+	if got := PlainText("<b>Price</b> < 100"); got != "Price < 100" {
+		t.Fatalf("PlainText = %q, want %q", got, "Price < 100")
+	}
+}

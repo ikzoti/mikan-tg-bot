@@ -90,9 +90,12 @@ func (w *words) price(amount int64, currency string) string {
 }
 
 // shopList: the tariffs on sale as buttons; prefix is "t" (renew) or "tn" (new).
-func (b *Bot) shopList(ctx context.Context, w *words, title, prefix, notice string, back []tgate.Button) (string, *tgate.Keyboard) {
+func (b *Bot) shopList(ctx context.Context, lang string, w *words, title, prefix, notice string, back []tgate.Button) (string, *tgate.Keyboard) {
 	offers, _ := b.offers(ctx)
-	lang := b.lang(ctx)
+	return b.shopListWithOffers(ctx, lang, w, title, prefix, notice, back, offers)
+}
+
+func (b *Bot) shopListWithOffers(ctx context.Context, lang string, w *words, title, prefix, notice string, back []tgate.Button, offers []billing.Offer) (string, *tgate.Keyboard) {
 	lines := []string{"<b>" + html.EscapeString(title) + "</b>", ""}
 	if notice != "" {
 		lines = append([]string{html.EscapeString(notice), ""}, lines...)
@@ -107,7 +110,7 @@ func (b *Bot) shopList(ctx context.Context, w *words, title, prefix, notice stri
 		lines = append(lines, html.EscapeString(w.payUnavailable))
 	}
 	// plus: the admin's templates of this screen.
-	if text, ok := b.shopListText(ctx, w, title, notice, offers); ok {
+	if text, ok := b.shopListText(ctx, lang, w, title, notice, offers); ok {
 		return text, &tgate.Keyboard{InlineKeyboard: append(rows, back)}
 	}
 	return strings.Join(lines, "\n"), &tgate.Keyboard{InlineKeyboard: append(rows, back)}
@@ -139,9 +142,14 @@ func (w *words) cheapest(o billing.Offer) string {
 			stars = t.Stars
 		}
 	}
-	price := w.price(stars, "XTR")
-	if rub > 0 {
+	price := ""
+	switch {
+	case rub > 0:
 		price = w.price(rub, "RUB")
+	case stars > 0:
+		price = w.price(stars, "XTR")
+	default:
+		return "—"
 	}
 	if len(terms) > 1 {
 		return fmt.Sprintf(w.priceFrom, price)
@@ -149,25 +157,33 @@ func (w *words) cheapest(o billing.Offer) string {
 	return price
 }
 
-// tariffArg reads <id> or <id>.<days> from callback data; days is nil without them.
-func tariffArg(s string) (id int64, days *int64) {
+// tariffArg reads <id> or <id>.<days> from callback data; ok is false on malformed id/days.
+func tariffArg(s string) (id int64, days *int64, ok bool) {
 	idStr, daysStr, found := strings.Cut(s, ".")
-	id, _ = strconv.ParseInt(idStr, 10, 64)
-	if found {
-		if d, err := strconv.ParseInt(daysStr, 10, 64); err == nil && d >= 0 {
-			days = &d
-		}
+	var err error
+	id, err = strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, nil, false
 	}
-	return id, days
+	if found {
+		d, err := strconv.ParseInt(daysStr, 10, 64)
+		if err != nil || d < 0 {
+			return 0, nil, false
+		}
+		days = &d
+	}
+	return id, days, true
 }
 
 // shopTariff: one tariff and a button per way to pay. A tariff sold for several terms
 // shows its terms first, a button each. arg is <id> or <id>.<days>; prefix is the screen's
 // ("tn" new, "t" renew), pay the pay buttons' ("pn", "py").
-func (b *Bot) shopTariff(ctx context.Context, w *words, arg, prefix, pay string, back []tgate.Button) (string, *tgate.Keyboard) {
-	id, days := tariffArg(arg)
+func (b *Bot) shopTariff(ctx context.Context, lang string, w *words, arg, prefix, pay string, back []tgate.Button) (string, *tgate.Keyboard) {
+	id, days, valid := tariffArg(arg)
+	if !valid {
+		return html.EscapeString(w.notForSale), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
+	}
 	offers, av := b.offers(ctx)
-	lang := b.lang(ctx)
 	for _, o := range offers {
 		if o.Tariff.ID != id {
 			continue
@@ -186,10 +202,10 @@ func (b *Bot) shopTariff(ctx context.Context, w *words, arg, prefix, pay string,
 				label := billing.TermLabel(o.Tariff, t.Days, lang) + " · " + w.cheapest(billing.Offer{Stars: t.Stars, Rub: t.Rub})
 				rows = append(rows, []tgate.Button{{Text: label, CallbackData: prefix + ":" + ref + "." + strconv.FormatInt(t.Days, 10)}})
 			}
-			if text, ok := b.tariffText(ctx, w, o, nil, w.pickTerm); ok { // plus: the admin's template
+			if text, ok := b.tariffText(ctx, lang, w, o, nil, w.pickTerm); ok { // plus: the admin's template
 				return text, &tgate.Keyboard{InlineKeyboard: append(rows, back)}
 			}
-			return name + html.EscapeString(billing.DescribeLimits(o.Tariff, lang)) + noteOf(o.Tariff.Description) + "\n\n" + w.pickTerm, &tgate.Keyboard{InlineKeyboard: append(rows, back)}
+			return name + html.EscapeString(billing.DescribeLimits(o.Tariff, lang)) + noteOf(o.Tariff.Description) + "\n\n" + html.EscapeString(w.pickTerm), &tgate.Keyboard{InlineKeyboard: append(rows, back)}
 		}
 		t, ok := o.Term(days)
 		if !ok {
@@ -198,9 +214,9 @@ func (b *Bot) shopTariff(ctx context.Context, w *words, arg, prefix, pay string,
 		if days != nil {
 			ref += "." + strconv.FormatInt(t.Days, 10)
 		}
-		text := name + html.EscapeString(billing.Describe(o.Tariff, t.Days, lang)) + noteOf(o.Tariff.Description) + "\n\n" + w.payHow
+		text := name + html.EscapeString(billing.Describe(o.Tariff, t.Days, lang)) + noteOf(o.Tariff.Description) + "\n\n" + html.EscapeString(w.payHow)
 		rows := w.payButtons(pay+":"+ref+":", t.Stars, t.Rub, av, b.addonName(ctx))
-		if tt, ok := b.tariffText(ctx, w, o, &t, w.payHow); ok { // plus: the admin's template
+		if tt, ok := b.tariffText(ctx, lang, w, o, &t, w.payHow); ok { // plus: the admin's template
 			text = tt
 		}
 		return text, &tgate.Keyboard{InlineKeyboard: append(rows, back)}
@@ -217,14 +233,13 @@ func shopBack(w *words, prefix, arg, list string) []tgate.Button {
 	return []tgate.Button{{Text: w.back, CallbackData: list}}
 }
 
-// shopInvoice opens the invoice and shows its pay button. It runs when the chat's screen
-// is drawn, off the update loop: the provider may take seconds to answer.
-func (b *Bot) shopInvoice(ctx context.Context, w *words, chat, userID int64, arg string, back []tgate.Button) (string, *tgate.Keyboard) {
+// shopInvoice opens the invoice and shows its pay button.
+func (b *Bot) shopInvoice(ctx context.Context, lang string, w *words, chat, userID int64, arg string, back []tgate.Button) (string, *tgate.Keyboard) {
 	ref, code, _ := strings.Cut(arg, ":")
-	id, days := tariffArg(ref)
+	id, days, valid := tariffArg(ref)
 	provider, ok := providerOf(code)
 	shop := b.d.Backend.Shop()
-	if !ok {
+	if !valid || !ok {
 		return html.EscapeString(w.payUnavailable), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
 	p, err := shop.Invoice(ctx, billing.InvoiceRequest{TgID: chat, UserID: userID, TariffID: id, TermDays: days, Provider: provider})
@@ -235,14 +250,21 @@ func (b *Bot) shopInvoice(ctx context.Context, w *words, chat, userID int64, arg
 	if userID != 0 {
 		done = w.payRenew
 	}
+	if p.PayUrl == "" && p.Provider == billing.Balance {
+		return balancePaidText(w, p.Amount, p.Currency, done),
+			&tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "m"}}}}
+	}
+	if !tgate.SafeURL(p.PayUrl) {
+		return html.EscapeString(w.payUnavailable), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
+	}
 	name := p.TariffName
 	if days != nil && p.TermDays.Valid {
 		// A tariff sold for several terms: the invoice says which one.
 		if t, err := b.d.Backend.Tariff(ctx, id); err == nil {
-			name += " · " + billing.TermLabel(t, p.TermDays.Int64, b.lang(ctx))
+			name += " · " + billing.TermLabel(t, p.TermDays.Int64, lang)
 		}
 	}
-	text := fmt.Sprintf(w.invoice, html.EscapeString(name), html.EscapeString(w.price(p.Amount, p.Currency)), done)
+	text := fmt.Sprintf(html.EscapeString(w.invoice), html.EscapeString(name), html.EscapeString(w.price(p.Amount, p.Currency)), html.EscapeString(done))
 	return text, &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: fmt.Sprintf(w.payButton, w.price(p.Amount, p.Currency)), URL: p.PayUrl}}, back}}
 }
 
@@ -266,12 +288,34 @@ func (b *Bot) lang(ctx context.Context) string { return b.config(ctx).Lang }
 // link for a new one) or the traffic package is added, and gets a fresh menu that shows it.
 func (b *Bot) paid(ctx context.Context, chat int64, p events.Payment, u db.User) {
 	w := wordsFor(b.lang(ctx))
+	_ = b.d.Backend.SetCurrent(ctx, chat, u.ID)
+	key := paidKey(p)
+	afterNotice := func(err error) {
+		b.countBuiltin(key)(err)
+		// Send fresh menu AFTER the confirmation finishes so prioReply never overtakes prioNotice.
+		b.freshMenu(chat, "")
+	}
+	bi := b.builtinOf(key)
+	if bi.Mode == "off" {
+		b.freshMenu(chat, "")
+		return
+	}
+	if bi.Mode == "own" {
+		b.ownBuiltinWithDone(ctx, key, chat, u.ID, b.payVars(ctx, w, chat, p, u), true, false, func(error) {
+			b.freshMenu(chat, "")
+		})
+		return
+	}
 	var text string
 	switch {
 	case p.Kind == billing.KindPackage:
-		text = fmt.Sprintf(w.paidPackage, html.EscapeString(p.TariffName), html.EscapeString(u.Name))
+		text = fmt.Sprintf(html.EscapeString(w.paidPackage), html.EscapeString(p.TariffName), html.EscapeString(u.Name))
 	case p.Kind == billing.KindDevice:
-		text = fmt.Sprintf(w.paidDevice, html.EscapeString(u.Name), u.DeviceLimit.Int64)
+		limit := u.DeviceLimit.Int64
+		if !u.DeviceLimit.Valid {
+			limit = 0
+		}
+		text = fmt.Sprintf(html.EscapeString(w.paidDevice), html.EscapeString(u.Name), limit)
 	case p.Created:
 		text = fmt.Sprintf(w.paidNew, html.EscapeString(u.Name), html.EscapeString(p.TariffName), html.EscapeString(b.subURL(ctx, u)))
 	default:
@@ -279,56 +323,68 @@ func (b *Bot) paid(ctx context.Context, chat int64, p events.Payment, u db.User)
 		if u.ExpiresAt.Valid {
 			until = w.date(time.Unix(u.ExpiresAt.Int64, 0).UTC())
 		}
-		text = fmt.Sprintf(w.paidRenew, html.EscapeString(u.Name), html.EscapeString(until))
+		text = fmt.Sprintf(html.EscapeString(w.paidRenew), html.EscapeString(u.Name), html.EscapeString(until))
 	}
-	_ = b.d.Backend.SetCurrent(ctx, chat, u.ID)
-	if !b.ownBuiltin(ctx, paidKey(p), chat, b.payVars(ctx, w, chat, p, u), true) { // plus: the admin's own, or none
-		b.d.Outbox.Notice(chat, func(ctx context.Context, c *tgate.Client) error {
-			_, err := c.Send(ctx, chat, text, nil, false)
-			return err
-		}, b.countBuiltin(paidKey(p)))
-	}
-	b.freshMenu(chat, "")
+	b.d.Outbox.Notice(chat, func(ctx context.Context, c *tgate.Client) error {
+		_, err := c.Send(ctx, chat, text, nil, false)
+		return err
+	}, afterNotice)
 }
 
 // refunded is what payment.refunded says: the buyer learns the payment was refunded and what
 // it gave is taken back.
 func (b *Bot) refunded(ctx context.Context, chat int64, p events.Payment, u db.User) {
 	w := wordsFor(b.lang(ctx))
+	key := refundKey(p, u)
+	afterNotice := func(err error) {
+		b.countBuiltin(key)(err)
+		b.freshMenu(chat, "")
+	}
+	bi := b.builtinOf(key)
+	if bi.Mode == "off" {
+		b.freshMenu(chat, "")
+		return
+	}
+	if bi.Mode == "own" {
+		b.ownBuiltinWithDone(ctx, key, chat, u.ID, b.payVars(ctx, w, chat, p, u), u.ID != 0 && !p.Disabled, false, func(error) {
+			b.freshMenu(chat, "")
+		})
+		return
+	}
 	var text string
 	switch {
 	case u.ID == 0:
-		text = fmt.Sprintf(w.refundedGone, html.EscapeString(p.TariffName))
+		text = fmt.Sprintf(html.EscapeString(w.refundedGone), html.EscapeString(p.TariffName))
 	case p.Kind == billing.KindPackage:
-		text = fmt.Sprintf(w.refundedPackage, html.EscapeString(p.TariffName), html.EscapeString(u.Name))
+		text = fmt.Sprintf(html.EscapeString(w.refundedPackage), html.EscapeString(p.TariffName), html.EscapeString(u.Name))
 	case p.Kind == billing.KindDevice:
-		text = fmt.Sprintf(w.refundedDevice, html.EscapeString(u.Name), u.DeviceLimit.Int64)
+		limit := u.DeviceLimit.Int64
+		if !u.DeviceLimit.Valid {
+			limit = 0
+		}
+		text = fmt.Sprintf(html.EscapeString(w.refundedDevice), html.EscapeString(u.Name), limit)
 	case p.Disabled:
-		text = fmt.Sprintf(w.refundedNew, html.EscapeString(p.TariffName), html.EscapeString(u.Name))
+		text = fmt.Sprintf(html.EscapeString(w.refundedNew), html.EscapeString(p.TariffName), html.EscapeString(u.Name))
 	default:
 		until := w.forever
 		if u.ExpiresAt.Valid {
 			until = w.date(time.Unix(u.ExpiresAt.Int64, 0).UTC())
 		}
-		text = fmt.Sprintf(w.refundedRenew, html.EscapeString(p.TariffName), html.EscapeString(u.Name), html.EscapeString(until))
+		text = fmt.Sprintf(html.EscapeString(w.refundedRenew), html.EscapeString(p.TariffName), html.EscapeString(u.Name), html.EscapeString(until))
 	}
-	key := refundKey(p, u)
-	if !b.ownBuiltin(ctx, key, chat, b.payVars(ctx, w, chat, p, u), u.ID != 0 && !p.Disabled) { // plus
-		b.d.Outbox.Notice(chat, func(ctx context.Context, c *tgate.Client) error {
-			_, err := c.Send(ctx, chat, text, nil, false)
-			return err
-		}, b.countBuiltin(key))
-	}
-	b.freshMenu(chat, "")
+	b.d.Outbox.Notice(chat, func(ctx context.Context, c *tgate.Client) error {
+		_, err := c.Send(ctx, chat, text, nil, false)
+		return err
+	}, afterNotice)
 }
 
 // takeTrial gives the chat its free trial and says what it got, or shows the ways to pay
 // for a priced one; a chat that had one (or is a customer) is told why not.
-func (b *Bot) takeTrial(ctx context.Context, w *words, chat int64) (string, *tgate.Keyboard) {
+func (b *Bot) takeTrial(ctx context.Context, lang string, w *words, chat int64) (string, *tgate.Keyboard) {
 	home := &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "m"}}}}
 	shop := b.d.Backend.Shop()
 	if shop.Config(ctx).TrialPaid() {
-		return b.trialPay(ctx, w, chat)
+		return b.trialPay(ctx, lang, w, chat)
 	}
 	u, err := shop.Trial(ctx, chat)
 	switch {
@@ -341,14 +397,16 @@ func (b *Bot) takeTrial(ctx context.Context, w *words, chat int64) (string, *tga
 		return html.EscapeString(w.trialFail), home
 	}
 	what := u.Name
-	if t, err := b.d.Backend.Tariff(ctx, u.TariffID.Int64); err == nil {
-		what = billing.Describe(t, t.DurationDays, b.lang(ctx))
+	if u.TariffID.Valid {
+		if t, err := b.d.Backend.Tariff(ctx, u.TariffID.Int64); err == nil {
+			what = billing.Describe(t, t.DurationDays, lang)
+		}
 	}
 	return fmt.Sprintf(html.EscapeString(w.trialDone), html.EscapeString(what)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.trialOpen, CallbackData: "m"}}}}
 }
 
 // trialPay shows what the priced trial gives and a button for each way to pay for it.
-func (b *Bot) trialPay(ctx context.Context, w *words, chat int64) (string, *tgate.Keyboard) {
+func (b *Bot) trialPay(ctx context.Context, lang string, w *words, chat int64) (string, *tgate.Keyboard) {
 	home := []tgate.Button{{Text: w.back, CallbackData: "m"}}
 	shop := b.d.Backend.Shop()
 	o, av, ok := shop.TrialOffer(ctx, chat)
@@ -363,7 +421,7 @@ func (b *Bot) trialPay(ctx context.Context, w *words, chat int64) (string, *tgat
 		}
 		return html.EscapeString(why), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{home}}
 	}
-	text := "<b>" + html.EscapeString(w.trialTitle) + "</b>\n" + html.EscapeString(billing.Describe(o.Tariff, o.Tariff.DurationDays, b.lang(ctx))) + "\n\n" + w.payHow
+	text := "<b>" + html.EscapeString(w.trialTitle) + "</b>\n" + html.EscapeString(billing.Describe(o.Tariff, o.Tariff.DurationDays, lang)) + "\n\n" + html.EscapeString(w.payHow)
 	rows := w.payButtons("tp:", o.Stars, o.Rub, av, b.addonName(ctx))
 	return text, &tgate.Keyboard{InlineKeyboard: append(rows, home)}
 }
@@ -385,7 +443,14 @@ func (b *Bot) trialInvoice(ctx context.Context, w *words, chat int64, code strin
 	case err != nil:
 		return html.EscapeString(w.payError(err)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
-	text := fmt.Sprintf(w.invoice, html.EscapeString(w.trialTitle+" · "+p.TariffName), html.EscapeString(w.price(p.Amount, p.Currency)), w.payNew)
+	if p.PayUrl == "" && p.Provider == billing.Balance {
+		return balancePaidText(w, p.Amount, p.Currency, w.payNew),
+			&tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "m"}}}}
+	}
+	if !tgate.SafeURL(p.PayUrl) {
+		return html.EscapeString(w.payUnavailable), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
+	}
+	text := fmt.Sprintf(html.EscapeString(w.invoice), html.EscapeString(w.trialTitle+" · "+p.TariffName), html.EscapeString(w.price(p.Amount, p.Currency)), html.EscapeString(w.payNew))
 	return text, &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: fmt.Sprintf(w.payButton, w.price(p.Amount, p.Currency)), URL: p.PayUrl}}, back}}
 }
 
@@ -394,13 +459,13 @@ func (b *Bot) trialInvoice(ctx context.Context, w *words, chat int64, code strin
 // method cannot refund it), with the support link when the panel has one.
 func (b *Bot) trialNotGiven(ctx context.Context, chat int64, n events.NotGiven) {
 	w := wordsFor(b.lang(ctx))
-	text := fmt.Sprintf(w.trialNotGiven, html.EscapeString(w.price(n.Amount, n.Currency)))
+	text := fmt.Sprintf(html.EscapeString(w.trialNotGiven), html.EscapeString(w.price(n.Amount, n.Currency)))
 	var kb *tgate.Keyboard
 	if sup := b.supportURL(ctx); sup != "" {
 		kb = &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.support, URL: sup}}}}
 	}
 	vars := map[string]string{"amount": w.price(n.Amount, n.Currency), "first_name": b.firstName(chat)}
-	if b.ownBuiltin(ctx, "trial_not_given", chat, vars, false) { // plus: the admin's own, or none
+	if b.ownBuiltin(ctx, "trial_not_given", chat, 0, vars, false) { // plus: the admin's own, or none
 		return
 	}
 	b.d.Outbox.Notice(chat, func(ctx context.Context, c *tgate.Client) error {

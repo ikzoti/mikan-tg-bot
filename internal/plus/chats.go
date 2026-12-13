@@ -32,10 +32,12 @@ type Chat struct {
 }
 
 type Due struct {
-	Rule  string `json:"r"`
-	At    int64  `json:"t"`
-	User  int64  `json:"u,omitempty"`
-	Event int64  `json:"e,omitempty"`
+	Rule   string `json:"r"`
+	At     int64  `json:"t"`
+	OrigAt int64  `json:"o,omitempty"`
+	Tries  int    `json:"n,omitempty"`
+	User   int64  `json:"u,omitempty"`
+	Event  int64  `json:"e,omitempty"`
 }
 
 type DueItem struct {
@@ -53,11 +55,12 @@ type Chats struct {
 	log *slog.Logger
 	now func() time.Time
 
-	mu     sync.Mutex
-	shards [chatShards]chatShard
-	dirty  map[int]bool
-	loaded bool
-	full   map[int]bool
+	flushMu sync.Mutex // serializes Flush() to prevent self-inflicted KV conflicts
+	mu      sync.Mutex
+	shards  [chatShards]chatShard
+	dirty   map[int]bool
+	loaded  bool
+	full    map[int]bool
 }
 
 func NewChats(kv *KV, log *slog.Logger, now func() time.Time) *Chats {
@@ -111,7 +114,7 @@ func (c *Chats) Seen(tg int64, name string, start bool) bool {
 	} else if ch.First == 0 {
 		ch.First = now
 	}
-	if now-ch.Seen >= 60 || isNew || ch.Blocked != 0 {
+	if isNew || ch.Blocked != 0 || now-ch.Seen >= 24*3600 {
 		ch.Seen = now
 		ch.Blocked = 0
 		c.touch(tg)
@@ -200,6 +203,18 @@ func (c *Chats) Each(f func(tg int64, ch Chat)) {
 	})
 	for _, it := range all {
 		f(it.tg, it.ch)
+	}
+}
+
+// EachLight visits every chat under the lock without deep-cloning Sent/Due or sorting.
+// Callers MUST NOT mutate the passed Chat or call other Chats methods inside f.
+func (c *Chats) EachLight(f func(tg int64, ch *Chat)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := range c.shards {
+		for tg, ch := range c.shards[i].chats {
+			f(tg, ch)
+		}
 	}
 }
 
@@ -463,31 +478,51 @@ func (c *Chats) Run(ctx context.Context) {
 }
 
 func (c *Chats) Flush(ctx context.Context) {
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
+
+	type snap struct {
+		i     int
+		ver   int64
+		chats map[int64]Chat
+	}
 	c.mu.Lock()
 	if !c.loaded {
 		c.mu.Unlock()
 		return
 	}
+	snaps := make([]snap, 0, len(c.dirty))
+	for i := range c.dirty {
+		s := &c.shards[i]
+		cp := make(map[int64]Chat, len(s.chats))
+		for tg, ch := range s.chats {
+			cp[tg] = ch.copy()
+		}
+		snaps = append(snaps, snap{i: i, ver: s.ver, chats: cp})
+		delete(c.dirty, i)
+	}
+	c.mu.Unlock()
+
+	// Marshal JSON outside c.mu so incoming Telegram updates never stall during flush.
 	type job struct {
 		i    int
 		ver  int64
 		body []byte
 	}
-	var jobs []job
-	for i := range c.dirty {
-		s := &c.shards[i]
-		raw := make(map[string]*Chat, len(s.chats))
-		for tg, ch := range s.chats {
-			raw[strconv.FormatInt(tg, 10)] = ch
+	jobs := make([]job, 0, len(snaps))
+	for _, sn := range snaps {
+		raw := make(map[string]*Chat, len(sn.chats))
+		for tg := range sn.chats {
+			ch := sn.chats[tg]
+			raw[strconv.FormatInt(tg, 10)] = &ch
 		}
 		b, err := json.Marshal(raw)
 		if err != nil {
 			continue
 		}
-		jobs = append(jobs, job{i, s.ver, b})
-		delete(c.dirty, i)
+		jobs = append(jobs, job{sn.i, sn.ver, b})
 	}
-	c.mu.Unlock()
+
 	for _, j := range jobs {
 		ver := j.ver
 		if ver == 0 {
@@ -505,14 +540,17 @@ func (c *Chats) Flush(ctx context.Context) {
 			c.mu.Lock()
 			c.dirty[j.i] = true
 		default:
-			c.dirty[j.i] = true
 			if strings.Contains(err.Error(), "HTTP 413") || strings.Contains(err.Error(), "HTTP 400") {
+				// Do not re-mark dirty on permanent 413 until next mutation to avoid eternal 10s retry storms.
 				if !c.full[j.i] {
 					c.full[j.i] = true
 					c.log.Error("chats: shard exceeds panel 64 KiB limit", "key", shardKey(j.i), "bytes", len(j.body))
 				}
-			} else if ctx.Err() == nil {
-				c.log.Warn("chats: write", "key", shardKey(j.i), "err", err)
+			} else {
+				c.dirty[j.i] = true
+				if ctx.Err() == nil {
+					c.log.Warn("chats: write", "key", shardKey(j.i), "err", err)
+				}
 			}
 		}
 		c.mu.Unlock()

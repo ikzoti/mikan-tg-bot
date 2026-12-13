@@ -81,8 +81,9 @@ func newLoopbackTransport() *http.Transport {
 func newAddon(panelURL, panelToken, botURL, botToken string, log *slog.Logger) *addon {
 	a := &addon{log: log}
 	tr := newLoopbackTransport()
-	kvClient := &http.Client{Transport: tr, Timeout: 15 * time.Second}
-	rpcClient := &http.Client{Transport: tr, Timeout: time.Minute}
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	kvClient := &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: noRedirect}
+	rpcClient := &http.Client{Transport: tr, Timeout: time.Minute, CheckRedirect: noRedirect}
 	a.kv = plus.NewKV(panelURL, panelToken, kvClient)
 	a.client = tgate.NewClient(botURL, botToken, tr)
 	a.out = tgate.NewOutbox(a.client, tgate.DefaultLimits, time.Now, func(int64) {},
@@ -168,10 +169,42 @@ func (a *addon) updates(ctx context.Context) {
 		backoff = time.Second
 		a.bot.AnswerAll(ctx, ups)
 		for _, up := range ups {
-			pool.Submit(ctx, up)
 			offset = up.UpdateID + 1
+			if dropBeforePool(up, a.bot.Guard()) {
+				continue
+			}
+			pool.Submit(ctx, up)
 		}
 	}
+}
+
+// dropBeforePool rejects non-private chats and bot senders before they can occupy shared shard queues.
+func dropBeforePool(up tgate.Update, g *guard.Guard) bool {
+	switch {
+	case up.CallbackQuery != nil && up.CallbackQuery.Message != nil:
+		q := up.CallbackQuery
+		if q.From.IsBot {
+			return true
+		}
+		if q.Message.Chat.ID <= 0 || (q.Message.Chat.Type != "" && q.Message.Chat.Type != "private") {
+			if g != nil {
+				g.RecordNonPrivate()
+			}
+			return true
+		}
+	case up.Message != nil && up.Message.From != nil:
+		m := up.Message
+		if m.From.IsBot {
+			return true
+		}
+		if m.Chat.ID <= 0 || (m.Chat.Type != "" && m.Chat.Type != "private") {
+			if g != nil {
+				g.RecordNonPrivate()
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func sleep(ctx context.Context, d time.Duration) {

@@ -40,7 +40,7 @@ type Users struct {
 	byTg    map[int64][]Sub
 	at      time.Time
 	err     error
-	reading bool
+	reading chan struct{}
 	linked  func(context.Context, int64) ([]int64, error)
 	wake    chan struct{}
 }
@@ -108,7 +108,7 @@ func (u *Users) All(ctx context.Context) ([]Sub, error) {
 	var out []Sub
 	after := int64(0)
 	for range 10000 {
-		q := url.Values{"limit": {"100"}}
+		q := url.Values{"limit": {"50"}}
 		if after > 0 {
 			q.Set("after", strconv.FormatInt(after, 10))
 		}
@@ -184,16 +184,34 @@ func (u *Users) One(ctx context.Context, id int64) (Sub, error) {
 
 func (u *Users) Refresh(ctx context.Context) error {
 	u.mu.Lock()
-	if u.reading {
+	if ch := u.reading; ch != nil {
 		u.mu.Unlock()
-		return nil
+		select {
+		case <-ch:
+			u.mu.Lock()
+			err := u.err
+			u.mu.Unlock()
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	u.reading = true
+	ch := make(chan struct{})
+	u.reading = ch
 	u.mu.Unlock()
+
+	defer func() {
+		u.mu.Lock()
+		if u.reading == ch {
+			u.reading = nil
+		}
+		u.mu.Unlock()
+		close(ch)
+	}()
+
 	all, err := u.All(ctx)
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.reading = false
 	u.err = err
 	if err != nil {
 		return err
@@ -208,9 +226,14 @@ func (u *Users) Refresh(ctx context.Context) error {
 	return nil
 }
 
+// Snapshot returns the last known subscribers map. A transient refresh error does not
+// invalidate a previously loaded snapshot (callers still check !at.IsZero()).
 func (u *Users) Snapshot() (byTg map[int64][]Sub, at time.Time, err error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if !u.at.IsZero() {
+		return u.byTg, u.at, nil
+	}
 	return u.byTg, u.at, u.err
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"time"
 
 	addonpage "mikanbot/internal/addon"
@@ -48,7 +49,27 @@ func (a *addon) plus(ac access, page pageConf, sock string) {
 	conn := integration.New(kv, sock)
 	client := conn.Client()
 	a.backend.UseSDK(client)
-	a.ready = func(ctx context.Context) error { _, err := a.backend.ReadConfig(ctx); return err }
+	var (
+		readyMu sync.Mutex
+		readyAt time.Time
+	)
+	a.ready = func(ctx context.Context) error {
+		readyMu.Lock()
+		if !readyAt.IsZero() && time.Since(readyAt) < 3*time.Second {
+			readyMu.Unlock()
+			return nil
+		}
+		readyMu.Unlock()
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, err := a.backend.ReadConfig(rctx)
+		if err == nil {
+			readyMu.Lock()
+			readyAt = time.Now()
+			readyMu.Unlock()
+		}
+		return err
+	}
 	ex.Users = plus.NewSDKUsers(client, a.log, func(ctx context.Context, tg int64) ([]int64, error) {
 		account, err := a.backend.Context(ctx, tg)
 		var ids []int64
@@ -60,6 +81,14 @@ func (a *addon) plus(ac access, page pageConf, sock string) {
 	a.bot.PlusExtras(ex)
 	hooks := integration.NewInbox(kv, conn)
 	a.extra = append(a.extra, func(ctx context.Context) {
+		// Wait for Auto and Chats to finish initial KV load before draining queued webhooks,
+		// so slow startup never burns per-event retry attempts into DLQ.
+		for ctx.Err() == nil && (!ex.Auto.Loaded() || !ex.Chats.Loaded()) {
+			sleep(ctx, 500*time.Millisecond)
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		whenReady := func(f func(context.Context, events.Event) error) func(context.Context, events.Event) error {
 			return func(ctx context.Context, e events.Event) error {
 				if !ex.Auto.Loaded() || !ex.Chats.Loaded() {
@@ -79,6 +108,9 @@ func (a *addon) plus(ac access, page pageConf, sock string) {
 	a.extra = append(a.extra, set.Run, ex.Menu.Run, ex.Auto.Run, ex.Chats.Run, ex.Stats.Run, a.bot.AutoRun, a.bot.BroadcastRun,
 		func(ctx context.Context) {
 			ex.Users.Run(ctx, 10*time.Minute, func(byTg map[int64][]plus.Sub) {
+				if !ex.Chats.Loaded() {
+					return
+				}
 				tgs := make([]int64, 0, len(byTg))
 				for tg := range byTg {
 					tgs = append(tgs, tg)

@@ -2,6 +2,7 @@ package tgbot
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -750,4 +751,222 @@ func TestPoolsInCustomMenuAndExtraDevicePurchase(t *testing.T) {
 	if !strings.Contains(invText, "99 ₽") || invKB == nil || invKB.InlineKeyboard[0][0].URL != "https://pay.example/dev" {
 		t.Fatalf("unexpected deviceInvoice: %q %+v", invText, invKB)
 	}
+}
+
+func TestAuditRegressions(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient("http://127.0.0.1:1", "tok", nil)
+	out := tgate.NewOutbox(client, tgate.DefaultLimits, time.Now, func(int64) {}, func(error) {})
+	be := &stubBackend{}
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: be, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	set := plus.NewStore(nil, log)
+	bot.Plus(set, log)
+
+	// 1. subsScreenText must keep both current and non-current subscriptions (empty {mark} must not drop line).
+	sCfg := plus.Default()
+	sCfg.Texts["subs.screen"] = "**Мои подписки**\n{list}"
+	sCfg.Texts["subs.item"] = "{mark}**{name}** — {state}"
+	set.Use(sCfg)
+	w := wordsFor("ru")
+	u1 := db.User{ID: 1, Name: "Основная", Status: "active"}
+	u2 := db.User{ID: 2, Name: "тестик", Status: "active"}
+	gotSubs, ok := bot.subsScreenText(context.Background(), w, 100, []db.User{u1, u2}, u1, time.Now())
+	if !ok || !strings.Contains(gotSubs, "Основная") || !strings.Contains(gotSubs, "тестик") {
+		t.Fatalf("subsScreenText dropped non-current subscription: ok=%v text=%q", ok, gotSubs)
+	}
+
+	// 2. treeFor must enforce menu.Active() and screen reachability (status/tariff/subs gating).
+	menu := plus.NewMenu(nil, log)
+	bot.PlusExtras(Extras{Menu: menu})
+	mOff := plus.Menu{
+		On:   false,
+		Main: "root",
+		Screens: []plus.Screen{
+			{ID: "root", Text: "Root", Rows: [][]plus.Action{{{Label: "VIP", Do: "screen", To: "vip", Tariffs: []string{"Pro"}}}}},
+			{ID: "vip", Text: "Secret VIP Promo"},
+		},
+	}
+	menu.Use(mOff)
+	cfg := Config{Lang: "ru"}
+	if _, ok := bot.treeFor(context.Background(), cfg, w, 100, treeCode, "vip", "", subsOf{list: []db.User{u1}, u: u1, ok: true}); ok {
+		t.Fatal("treeFor must reject k:<id> when Menu.On is false")
+	}
+	mOn := mOff
+	mOn.On = true
+	menu.Use(mOn)
+	// User without Pro tariff cannot bypass button filter by sending raw callback k:vip (falls back to Root).
+	if page, ok := bot.treeFor(context.Background(), cfg, w, 100, treeCode, "vip", "", subsOf{list: []db.User{u1}, u: u1, ok: true}); !ok || strings.Contains(page.text, "Secret VIP Promo") || !strings.Contains(page.text, "Root") {
+		t.Fatalf("treeFor must block direct k:vip navigation for user without Pro tariff, ok=%v text=%q", ok, page.text)
+	}
+	// User with Pro tariff can open vip.
+	uPro := db.User{ID: 3, Name: "ProSub", Status: "active", TariffID: sql.NullInt64{Int64: 7, Valid: true}}
+	bePro := &tariffBackend{stubBackend: stubBackend{}, tariffName: "Pro"}
+	botPro := New(Deps{Backend: bePro, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	botPro.Plus(set, log)
+	botPro.PlusExtras(Extras{Menu: menu})
+	if page, ok := botPro.treeFor(context.Background(), cfg, w, 100, treeCode, "vip", "", subsOf{list: []db.User{uPro}, u: uPro, ok: true}); !ok || !strings.Contains(page.text, "Secret VIP Promo") {
+		t.Fatalf("expected Pro user to reach vip screen, ok=%v text=%q", ok, page.text)
+	}
+
+	// 3. CheckTexts rejects stray '%' / '%100' and accepts '%%'.
+	bad1 := plus.Default()
+	bad1.Texts["payButton"] = "Оплатить %s со скидкой 50%"
+	if err := CheckTexts(&bad1); err == nil {
+		t.Fatal("CheckTexts should reject stray '%' in format string")
+	}
+	bad2 := plus.Default()
+	bad2.Texts["payButton"] = "Оплатить %s на %100"
+	if err := CheckTexts(&bad2); err == nil {
+		t.Fatal("CheckTexts should reject '%100'")
+	}
+	good := plus.Default()
+	good.Texts["payButton"] = "Оплатить %s со скидкой 50%%"
+	if err := CheckTexts(&good); err != nil {
+		t.Fatalf("CheckTexts should accept escaped '%%%%': %v", err)
+	}
+
+	// 4. Emojify must not split ZWJ / skin-tone / keycap sequences.
+	seqMap := map[string]string{"👍": "111", "1": "222", "👨": "333"}
+	seqIn := "👍🏽 1️⃣ 👨‍👩‍👧 👍"
+	seqGot := Emojify(seqIn, seqMap)
+	if !strings.HasPrefix(seqGot, "👍🏽 1️⃣ 👨‍👩‍👧 ") || !strings.HasSuffix(seqGot, `<tg-emoji emoji-id="111">👍</tg-emoji>`) {
+		t.Fatalf("Emojify split composite emoji sequence: %q", seqGot)
+	}
+
+	// 5. devices() paginates cleanly when > 10 devices exist.
+	devBe := &manyDevicesBackend{count: 15}
+	devBot := New(Deps{Backend: devBe, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	page0Text, page0KB := devBot.devices(context.Background(), w, u1, "d", 0, "", time.Now())
+	if !strings.Contains(page0Text, "Device 1") || strings.Contains(page0Text, "Device 11") {
+		t.Fatalf("page 0 devices unexpected: %q", page0Text)
+	}
+	hasNext := false
+	for _, row := range page0KB.InlineKeyboard {
+		for _, btn := range row {
+			if btn.CallbackData == "dp:1" {
+				hasNext = true
+			}
+		}
+	}
+	if !hasNext {
+		t.Fatalf("expected pagination button dp:1 on page 0, got %+v", page0KB.InlineKeyboard)
+	}
+	page1Text, page1KB := devBot.devices(context.Background(), w, u1, "dp", 1, "", time.Now())
+	if !strings.Contains(page1Text, "Device 15") || strings.Contains(page1Text, "Device 1\n") {
+		t.Fatalf("page 1 devices unexpected: %q", page1Text)
+	}
+	hasPrev := false
+	for _, row := range page1KB.InlineKeyboard {
+		for _, btn := range row {
+			if btn.CallbackData == "dp:0" {
+				hasPrev = true
+			}
+		}
+	}
+	if !hasPrev {
+		t.Fatalf("expected pagination button dp:0 on page 1, got %+v", page1KB.InlineKeyboard)
+	}
+}
+
+func TestAskOwnerDoubleTapReturnsAskedAndOnPressRunsOnceOnRetry(t *testing.T) {
+	var editHits atomic.Int32
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/bottok/editMessageText" {
+			if editHits.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`{"ok":false,"error_code":502,"description":"Bad Gateway"}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":10}}`))
+	}))
+	defer tgSrv.Close()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient(tgSrv.URL, "tok", nil)
+	lim := tgate.Limits{Total: 100, Bulk: 20, PerChat: 10, Burst: 10, Workers: 1, MaxTries: 3}
+	out := tgate.NewOutbox(client, lim, time.Now, func(int64) {}, func(error) {})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go out.Run(ctx)
+
+	var reissueCalls atomic.Int32
+	be := &reissueCountBackend{calls: &reissueCalls}
+	g := guard.New(guard.Config{Enabled: true, MsgRate: 100, MsgBurst: 50, TransferCooldownHours: 2}, time.Now)
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: be, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now, Guard: g})
+
+	// 1. Double-tap askOwner returns transferAsked (not transferDeniedNew).
+	w := wordsFor("ru")
+	u := db.User{ID: 77, Name: "Sub"}
+	first := bot.askOwner(ctx, w, 500, "Alice", u, 501)
+	second := bot.askOwner(ctx, w, 500, "Alice", u, 501)
+	if first != w.transferAsked || second != w.transferAsked {
+		t.Fatalf("askOwner double-tap = (%q, %q), want both %q", first, second, w.transferAsked)
+	}
+
+	// 2. onPress builds screen once before Outbox, so 502 retry does not re-execute Reissue.
+	bot.onPress(ctx, &tgate.CallbackQuery{
+		ID:      "cb1",
+		From:    tgate.User{ID: 500, FirstName: "Alice"},
+		Message: &tgate.Message{MessageID: 10, Text: "menu", Chat: tgate.Chat{ID: 500, Type: "private"}},
+		Data:    "rn:1",
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for editHits.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if editHits.Load() < 2 {
+		t.Fatalf("expected Outbox retry on 502, editHits=%d", editHits.Load())
+	}
+	if got := reissueCalls.Load(); got != 1 {
+		t.Fatalf("Reissue called %d times across Outbox retry, want 1", got)
+	}
+	wg.Wait()
+}
+
+type tariffBackend struct {
+	stubBackend
+	tariffName string
+}
+
+func (b *tariffBackend) Tariff(context.Context, int64) (db.Tariff, error) {
+	return db.Tariff{ID: 7, Name: b.tariffName}, nil
+}
+
+type manyDevicesBackend struct {
+	stubBackend
+	count int
+}
+
+func (b *manyDevicesBackend) DeviceBinding(context.Context) bool { return true }
+func (b *manyDevicesBackend) Devices(context.Context, int64) ([]db.BoundDevice, error) {
+	out := make([]db.BoundDevice, 0, b.count)
+	for i := 1; i <= b.count; i++ {
+		lbl := "Device " + string(rune('0'+i/10)) + string(rune('0'+i%10))
+		if i < 10 {
+			lbl = "Device " + string(rune('0'+i))
+		}
+		out = append(out, db.BoundDevice{ID: int64(i), Name: lbl})
+	}
+	return out, nil
+}
+func (b *manyDevicesBackend) UnbindState(context.Context, int64) (domain.UnbindState, error) {
+	return domain.UnbindState{}, nil
+}
+
+type reissueCountBackend struct {
+	stubBackend
+	calls *atomic.Int32
+}
+
+func (b *reissueCountBackend) Context(context.Context, int64) (Account, error) {
+	u := db.User{ID: 1, Name: "Main", Status: "active"}
+	return Account{Chat: db.TgChat{TgID: 500, Current: u.ID}, HasChat: true, Links: []db.User{u}}, nil
+}
+func (b *reissueCountBackend) Reissue(context.Context, int64) error {
+	b.calls.Add(1)
+	return nil
 }

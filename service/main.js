@@ -16,7 +16,26 @@ const socket = join(dir, "sdk.sock");
 
 let cachedClient = null;
 
-function getClient(base, key) {
+function isValidCredentials(base, key) {
+  if (typeof base !== "string" || typeof key !== "string") return false;
+  if (base.length === 0 || base.length > 512 || key.length === 0 || key.length > 256) return false;
+  if (!key.startsWith("mk_") || /[\s\r\n\t]/.test(key)) return false;
+  try {
+    const u = new URL(base);
+    if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
+      return false;
+    }
+    return u.pathname.replace(/\/+$/, "").endsWith("/api/v1");
+  } catch {
+    return false;
+  }
+}
+
+function getClient(base, key, probe) {
+  if (probe) {
+    // Credential validation probes use an ephemeral client so warm SDK caches are never wiped.
+    return panel(base, key);
+  }
   if (!cachedClient || cachedClient.key !== key || cachedClient.base !== base) {
     cachedClient = { key, base, api: panel(base, key) };
   }
@@ -34,11 +53,18 @@ const server = http.createServer(async (req, res) => {
       );
       return;
     }
-    const api = getClient(base, key);
+    if (!isValidCredentials(base, key)) {
+      res.writeHead(400, { "content-type": "application/json" }).end(
+        JSON.stringify({ error: { code: "bad_request", message: "Некорректные параметры SDK" } }),
+      );
+      return;
+    }
+    const probe = req.headers["x-sdk-probe"] === "1";
+    const api = getClient(base, key, probe);
     let data;
     if (req.method === "GET" && url.pathname === "/users") {
-      const after = Math.max(0, Number(url.searchParams.get("after") || 0) || 0);
-      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 50) || 50));
+      const after = Math.max(0, Math.trunc(Number(url.searchParams.get("after") || 0) || 0));
+      const limit = Math.min(200, Math.max(1, Math.trunc(Number(url.searchParams.get("limit") || 50) || 50)));
       data = await api.list(after, limit);
     } else if (req.method === "GET" && /^\/users\/\d+$/.test(url.pathname)) {
       data = await api.subscription(Number(url.pathname.slice(7)));
@@ -50,7 +76,7 @@ const server = http.createServer(async (req, res) => {
       for await (const chunk of req) {
         size += chunk.length;
         if (size > MAX_BODY_BYTES) {
-          throw Object.assign(new Error("payload too large"), { status: 413 });
+          throw Object.assign(new Error("payload too large"), { status: 413, close: true });
         }
         chunks.push(chunk);
       }
@@ -72,7 +98,11 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
   } catch (err) {
     const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 502;
-    res.writeHead(status, { "content-type": "application/json" }).end(
+    const headers = { "content-type": "application/json" };
+    if (err?.close || status === 413) {
+      headers.connection = "close";
+    }
+    res.writeHead(status, headers).end(
       JSON.stringify({
         error: {
           code: status === 404 ? "not_found" : status === 400 ? "bad_request" : "sdk",
@@ -83,9 +113,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.requestTimeout = 30000;
+// Match Go Connection.Client() 2m timeout (paginated /users sync) and stay above Go's 45s IdleConnTimeout.
+server.requestTimeout = 120000;
 server.headersTimeout = 10000;
-server.keepAliveTimeout = 60000;
+server.keepAliveTimeout = 65000;
 
 await new Promise((ok, fail) => server.once("error", fail).listen(socket, ok));
 if (process.platform !== "win32") {
@@ -104,7 +135,7 @@ for (const sig of ["SIGTERM", "SIGINT"]) {
 try {
   process.exitCode = await new Promise((ok, fail) => {
     bot.once("error", fail);
-    bot.once("exit", (code, signal) => ok(code ?? (signal === "SIGTERM" ? 0 : 1)));
+    bot.once("exit", (code, signal) => ok(code ?? (signal === "SIGTERM" || signal === "SIGINT" ? 0 : 1)));
   });
 } finally {
   server.closeAllConnections();

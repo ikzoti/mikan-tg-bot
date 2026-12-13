@@ -38,11 +38,13 @@ type Client struct {
 	// Telegram refused.
 	decorate func(method string, body []byte) ([]byte, bool)
 	refused  func(method string, err error)
-	// plus: bounded URL -> Telegram file_id cache and SSRF-safe media fetcher (media_upload.go).
-	mediaMu  sync.Mutex
-	mediaIDs map[string]string
-	mediaSem chan struct{}
-	mediaHC  *http.Client
+	// plus: bounded URL -> Telegram file_id cache, negative failure cache, singleflight, and SSRF-safe media fetcher (media_upload.go).
+	mediaMu     sync.Mutex
+	mediaIDs    map[string]string
+	mediaFails  map[string]time.Time
+	mediaFlight map[string]*mediaCall
+	mediaSem    chan struct{}
+	mediaHC     *http.Client
 }
 
 // callTimeout is a call's time, getUpdates apart. Telegram answers in a fraction of it;
@@ -127,7 +129,7 @@ func (c *Client) post(parent context.Context, method string, body []byte, out an
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.token+"/"+method, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return unreachable(parent, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if p := priorityOf(parent); p != "" { // plus: the lane of the panel's outbox
@@ -173,6 +175,9 @@ func (c *Client) do(parent context.Context, req *http.Request, out any) error {
 		return fmt.Errorf("%w: HTTP %d is not a Bot API answer", ErrUnreachable, resp.StatusCode)
 	}
 	if !r.OK {
+		if r.ErrorCode == 0 {
+			return fmt.Errorf("%w: HTTP %d empty Bot API error", ErrUnreachable, resp.StatusCode)
+		}
 		return &APIError{Code: r.ErrorCode, Description: r.Description, RetryAfter: time.Duration(r.Parameters.RetryAfter) * time.Second}
 	}
 	if out != nil {
@@ -218,9 +223,13 @@ func (c *Client) UploadPhoto(ctx context.Context, chat int64, png []byte, kb *Ke
 }
 
 func (c *Client) upload(parent context.Context, chat int64, method, field, name string, file io.Reader, size int64, caption string, markup json.RawMessage) (Message, error) {
+	if size < 0 {
+		return Message{}, errors.New("negative upload size")
+	}
 	if size > MaxDocument {
 		return Message{}, fmt.Errorf("a document of %d bytes is over the %d a bot may send", size, MaxDocument)
 	}
+	name = sanitizeUploadFilename(name, "file.bin")
 	// The parts before the file and the closing boundary after it, written by the same
 	// multipart writer so they fit together.
 	var head bytes.Buffer
@@ -246,10 +255,13 @@ func (c *Client) upload(parent context.Context, chat int64, method, field, name 
 	body := io.MultiReader(bytes.NewReader(prefix), io.LimitReader(file, size), bytes.NewReader(trailer))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.token+"/"+method, body)
 	if err != nil {
-		return Message{}, err
+		return Message{}, unreachable(parent, err)
 	}
 	req.ContentLength = int64(len(prefix)) + size + int64(len(trailer))
 	req.Header.Set("Content-Type", w.FormDataContentType())
+	if p := priorityOf(parent); p != "" {
+		req.Header.Set("X-Mikan-Priority", p)
+	}
 	var m Message
 	err = c.do(parent, req, &m)
 	return m, err
@@ -403,25 +415,12 @@ func asPlain(in map[string]any, text string) {
 	delete(in, "parse_mode")
 }
 
+var plainHTMLTagRe = regexp.MustCompile(`</?[a-zA-Z][^<>]*>`)
+
 // PlainText is what an HTML message reads as text: for the rare text Telegram still
 // refuses, sent again without formatting rather than not at all.
 func PlainText(s string) string {
-	var out strings.Builder
-	for {
-		i := strings.IndexByte(s, '<')
-		if i < 0 {
-			break
-		}
-		out.WriteString(s[:i])
-		j := strings.IndexByte(s[i:], '>')
-		if j < 0 {
-			s = s[i+1:]
-			continue
-		}
-		s = s[i+j+1:]
-	}
-	out.WriteString(s)
-	return html.UnescapeString(out.String())
+	return html.UnescapeString(plainHTMLTagRe.ReplaceAllString(s, ""))
 }
 
 // SendTo is Send for a Telegram channel target: its numeric chat id or @username.
@@ -568,7 +567,12 @@ func (c *Client) RefundStars(ctx context.Context, user int64, chargeID string) e
 // came, with its content type, and Telegram's answer as it is. Only a way to Telegram that
 // fails is an error; a refusal comes back in the answer, and as an *APIError when it is a
 // 429, so the outbox waits it out. The token never leaves this client.
+var botMethodRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,63}$`)
+
 func (c *Client) Forward(parent context.Context, method, contentType string, body []byte) (int, []byte, error) {
+	if !botMethodRe.MatchString(method) {
+		return 0, nil, errors.New("invalid telegram method")
+	}
 	timeout := c.callTimeout
 	if strings.HasPrefix(contentType, "multipart/") {
 		timeout = documentTimeout
@@ -577,7 +581,7 @@ func (c *Client) Forward(parent context.Context, method, contentType string, bod
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.token+"/"+method, bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, unreachable(parent, err)
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -662,7 +666,7 @@ func (ch *Channel) Validate() error {
 // SafeURL: links the bot may show — web pages and Telegram links.
 func SafeURL(s string) bool {
 	u, err := url.Parse(s)
-	return err == nil && (u.Scheme == "https" && u.Host != "" || u.Scheme == "tg" && u.Host != "") && u.User == nil
+	return err == nil && (u.Scheme == "https" && u.Hostname() != "" || u.Scheme == "tg" && u.Hostname() != "") && u.User == nil
 }
 
 // MaxLinks: subscriptions one Telegram account may hold.
@@ -740,6 +744,11 @@ func (b *bucket) wait(now time.Time, n float64) time.Duration {
 
 func (b *bucket) take(n float64) { b.tokens -= n }
 
+const (
+	maxOutboxQueue = 10000
+	maxRetryAfter  = 5 * time.Minute
+)
+
 // Outbox runs the sends of one bot token.
 type Outbox struct {
 	c    *Client
@@ -748,29 +757,38 @@ type Outbox struct {
 	log  func(error)
 	gone func(chat int64) // the user blocked the bot
 
-	mu       sync.Mutex
-	queues   [prioCount]*list.List // of *job, the first to go at the front
-	byKey    map[string]*job
-	chats    map[int64]*bucket
-	busy     map[int64]bool // a job of the chat is being sent
-	total    *bucket
-	bulk     *bucket
-	paused   time.Time           // a 429 without a chat in it stops everything until then
-	chatOff  map[int64]time.Time // a 429 on a reply stops only that chat
-	wake     chan struct{}
-	stopped  chan struct{} // closed when Run ends
-	stopped1 sync.Once
+	mu        sync.Mutex
+	queues    [prioCount]*list.List // of *job, the first to go at the front
+	byKey     map[string]*list.Element
+	chats     map[int64]*bucket
+	busy      map[int64]bool // a job of the chat is being sent
+	total     *bucket
+	bulk      *bucket
+	paused    time.Time           // a 429 without a chat in it stops everything until then
+	chatOff   map[int64]time.Time // a 429 on a reply stops only that chat
+	wake      chan struct{}
+	stopped   chan struct{} // closed when Run ends
+	isStopped bool
+	stopped1  sync.Once
 }
 
 func NewOutbox(c *Client, lim Limits, now func() time.Time, gone func(int64), logErr func(error)) *Outbox {
 	t := now()
-	o := &Outbox{c: c, lim: lim, now: now, log: logErr, gone: gone, byKey: map[string]*job{}, chats: map[int64]*bucket{},
+	o := &Outbox{c: c, lim: lim, now: now, log: logErr, gone: gone, byKey: map[string]*list.Element{}, chats: map[int64]*bucket{},
 		busy: map[int64]bool{}, total: newBucket(lim.Total, lim.Total, t), bulk: newBucket(lim.Bulk, lim.Bulk, t),
 		chatOff: map[int64]time.Time{}, wake: make(chan struct{}, 1), stopped: make(chan struct{})}
 	for p := range o.queues {
 		o.queues[p] = list.New()
 	}
 	return o
+}
+
+func (o *Outbox) totalQueuedLocked() int {
+	n := 0
+	for p := range o.queues {
+		n += o.queues[p].Len()
+	}
+	return n
 }
 
 func (o *Outbox) poke() {
@@ -786,12 +804,24 @@ func (o *Outbox) add(j *job) {
 		j.cost = 1
 	}
 	o.mu.Lock()
+	if o.isStopped {
+		o.mu.Unlock()
+		if j.done != nil {
+			j.done(context.Canceled)
+		}
+		return
+	}
 	if j.key != "" {
-		if old, ok := o.byKey[j.key]; ok {
-			// Keep the older one's place: the chat waited for it already.
+		if elem, ok := o.byKey[j.key]; ok {
+			old := elem.Value.(*job)
 			oldDone := old.done
+			oldPrio := old.prio
 			*old = *j
-			o.byKey[j.key] = old
+			if oldPrio != j.prio {
+				o.queues[oldPrio].Remove(elem)
+				elem = o.queues[j.prio].PushBack(old)
+				o.byKey[j.key] = elem
+			}
 			o.mu.Unlock()
 			if oldDone != nil {
 				oldDone(nil)
@@ -799,9 +829,29 @@ func (o *Outbox) add(j *job) {
 			o.poke()
 			return
 		}
-		o.byKey[j.key] = j
 	}
-	o.queues[j.prio].PushBack(j)
+	if o.totalQueuedLocked() >= maxOutboxQueue {
+		if o.queues[prioTidy].Len() > 0 && j.prio != prioTidy {
+			front := o.queues[prioTidy].Front()
+			dropped := o.queues[prioTidy].Remove(front).(*job)
+			if dropped.key != "" && o.byKey[dropped.key] == front {
+				delete(o.byKey, dropped.key)
+			}
+			if dropped.done != nil {
+				defer dropped.done(context.Canceled)
+			}
+		} else {
+			o.mu.Unlock()
+			if j.done != nil {
+				j.done(ErrUnreachable)
+			}
+			return
+		}
+	}
+	elem := o.queues[j.prio].PushBack(j)
+	if j.key != "" {
+		o.byKey[j.key] = elem
+	}
 	o.mu.Unlock()
 	o.poke()
 }
@@ -898,7 +948,7 @@ func (o *Outbox) next() (*job, time.Duration) {
 				o.bulk.take(j.cost)
 			}
 			o.queues[p].Remove(e)
-			if j.key != "" && o.byKey[j.key] == j {
+			if j.key != "" && o.byKey[j.key] == e {
 				delete(o.byKey, j.key)
 			}
 			o.busy[j.chat] = true
@@ -920,6 +970,7 @@ func (o *Outbox) Run(ctx context.Context) {
 	}
 	wg.Wait()
 	o.mu.Lock()
+	o.isStopped = true
 	var left []*job
 	for p := range o.queues {
 		for e := o.queues[p].Front(); e != nil; e = e.Next() {
@@ -927,7 +978,7 @@ func (o *Outbox) Run(ctx context.Context) {
 		}
 		o.queues[p].Init()
 	}
-	o.byKey = map[string]*job{}
+	o.byKey = map[string]*list.Element{}
 	o.mu.Unlock()
 	o.stopped1.Do(func() { close(o.stopped) })
 	for _, j := range left {
@@ -967,6 +1018,8 @@ func (o *Outbox) work(ctx context.Context) {
 			}
 			continue
 		}
+		// Wake another idle worker if more queued work exists.
+		o.poke()
 		err := o.runJob(ctx, j)
 		o.finish(j, err)
 		o.poke() // the chat is free for its next job
@@ -992,14 +1045,19 @@ func (o *Outbox) finish(j *job, err error) {
 	case err == nil:
 	case errors.As(err, &ae) && ae.Code == 429:
 		// Telegram says how long; a reply's flood is the chat's, the rest the bot's.
-		after := max(ae.RetryAfter, time.Second)
+		after := min(max(ae.RetryAfter, time.Second), maxRetryAfter)
 		if j.prio.waits() || j.prio == prioTidy { // plus: a removal does not stop the bot either
-
 			o.chatOff[j.chat] = now.Add(after)
 		} else if now.Add(after).After(o.paused) {
 			o.paused = now.Add(after)
 		}
-		retry = true
+		j.tries++
+		retry = j.tries < max(o.lim.MaxTries, 5)
+	case errors.As(err, &ae) && (ae.Code == 0 || ae.Code >= 500):
+		// Transient Telegram server error: back off and retry.
+		j.tries++
+		j.notBefore = now.Add(time.Duration(j.tries) * 2 * time.Second)
+		retry = j.tries < o.lim.MaxTries
 	case errors.As(err, &ae):
 		// Refused for good: blocked, chat gone, a bad request. Sending again changes nothing.
 	case errors.Is(err, context.Canceled):
@@ -1014,13 +1072,14 @@ func (o *Outbox) finish(j *job, err error) {
 		// A newer screen for the same message came while this one was out: that one goes.
 		if _, taken := o.byKey[j.key]; taken {
 			retry, superseded = false, true
-		} else {
-			o.byKey[j.key] = j
 		}
 	}
 	if retry {
 		// Back to the head of its lane: it keeps its turn.
-		o.queues[j.prio].PushFront(j)
+		elem := o.queues[j.prio].PushFront(j)
+		if j.key != "" {
+			o.byKey[j.key] = elem
+		}
 	}
 	if len(o.chatOff) > 0 {
 		for chat, t := range o.chatOff {
@@ -1037,6 +1096,7 @@ func (o *Outbox) finish(j *job, err error) {
 			}
 		}
 	}
+	gone := o.gone
 	o.mu.Unlock()
 	if retry {
 		return
@@ -1044,8 +1104,8 @@ func (o *Outbox) finish(j *job, err error) {
 	if superseded {
 		err = nil
 	}
-	if errors.As(err, &ae) && ae.Code == 403 && o.gone != nil {
-		o.gone(j.chat)
+	if errors.As(err, &ae) && ae.Code == 403 && gone != nil {
+		gone(j.chat)
 	} else if err != nil && o.log != nil && !errors.Is(err, context.Canceled) {
 		o.log(err)
 	}

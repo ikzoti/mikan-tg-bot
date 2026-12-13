@@ -47,6 +47,22 @@ test("renderMarkdown escapes XSS payloads and blocks javascript: links", () => {
 
   const quote = K.renderMarkdown('> line 1\n> **line 2**');
   assert.ok(quote.includes("<blockquote>line 1\n<b>line 2</b></blockquote>"));
+
+  // Multiple links + underscore variables must never break target="_blank" or href attributes.
+  const twoLinks = K.renderMarkdown('[One](https://a.example) and [Two](https://b.example) {first_name}', { first_name: "Аня" });
+  assert.equal((twoLinks.match(/target="_blank" rel="noopener noreferrer"/g) || []).length, 2);
+  assert.ok(!twoLinks.includes("<i>blank"), "underscore regex must not corrupt target=_blank");
+  assert.ok(twoLinks.includes("Аня"));
+
+  // {var} inside href must not inject <span class="var-hl"> markup inside href attribute.
+  const varHref = K.renderMarkdown('[Open](https://example.com/{tg_id})');
+  assert.ok(varHref.includes('<a href="https://example.com/{tg_id}" target="_blank" rel="noopener noreferrer">Open</a>'), varHref);
+
+  // Backslash-escaped formatting stays literal and prototype keys are ignored.
+  const esc = K.renderMarkdown('\\*literal\\* {constructor}', {});
+  assert.ok(!esc.includes("<i>literal</i>"));
+  assert.ok(esc.includes("*literal*"));
+  assert.ok(esc.includes('<span class="var-hl">{constructor}</span>'));
 });
 
 test("every $(" + '"id"' + ") referenced in UI scripts exists in index.html", () => {

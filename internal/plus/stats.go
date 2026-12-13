@@ -80,7 +80,22 @@ func (s *Stats) Sent(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.counts[key]; !exists && len(s.counts) >= maxStatKeys {
-		return
+		// Evict the oldest broadcast key so long-running bots never permanently stop recording stats.
+		var victim string
+		var oldest int64
+		for k, v := range s.counts {
+			if strings.HasPrefix(k, "b.") && (victim == "" || v.Since < oldest) {
+				victim, oldest = k, v.Since
+			}
+		}
+		if victim == "" {
+			return
+		}
+		delete(s.counts, victim)
+		if m, ok := s.seenUsers[victim]; ok {
+			s.seenTotal -= len(m)
+			delete(s.seenUsers, victim)
+		}
 	}
 	c := s.counts[key]
 	if c.Since == 0 {
@@ -89,6 +104,26 @@ func (s *Stats) Sent(key string) {
 	c.Sent++
 	s.counts[key] = c
 	s.dirty = true
+}
+
+// PruneOlder removes stat keys matching prefix whose Since timestamp is older than maxAge.
+func (s *Stats) PruneOlder(prefix string, maxAge time.Duration) {
+	if s == nil || maxAge <= 0 {
+		return
+	}
+	cutoff := s.now().Add(-maxAge).Unix()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, c := range s.counts {
+		if strings.HasPrefix(k, prefix) && c.Since > 0 && c.Since < cutoff {
+			delete(s.counts, k)
+			if m, ok := s.seenUsers[k]; ok {
+				s.seenTotal -= len(m)
+				delete(s.seenUsers, k)
+			}
+			s.dirty = true
+		}
+	}
 }
 
 // Pressed records a button click for tag; if tgID > 0, UniquePresses counts each user at most once.

@@ -24,17 +24,28 @@ func (b *Bot) builtinOf(key string) plus.Builtin {
 
 // ownBuiltin sends the admin's own message of key to chat, or nothing when the admin turned it
 // off; false: the standard one is to go.
-func (b *Bot) ownBuiltin(ctx context.Context, key string, chat int64, vars map[string]string, withSub bool) bool {
+func (b *Bot) ownBuiltin(ctx context.Context, key string, chat, subject int64, vars map[string]string, withSub bool) bool {
+	return b.ownBuiltinWithDone(ctx, key, chat, subject, vars, withSub, true, nil)
+}
+
+func (b *Bot) ownBuiltinWithDone(ctx context.Context, key string, chat, subject int64, vars map[string]string, withSub, allowQuiet bool, done func(error)) bool {
 	bi := b.builtinOf(key)
 	switch bi.Mode {
 	case "off":
+		if done != nil {
+			done(nil)
+		}
 		return true
 	case "own":
 		pm := b.prepareMsg(ctx, bi.Message, "m."+key)
+		pm.subject = subject
+		if !allowQuiet {
+			pm.quiet = false
+		}
 		if vars["brand"] == "" {
 			vars["brand"] = pm.brand
 		}
-		b.queueAdmin(chat, pm, vars, withSub, "notice", nil)
+		b.queueAdmin(chat, pm, vars, withSub, "notice", done)
 		return true
 	}
 	return false

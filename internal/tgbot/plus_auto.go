@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 const (
 	autoEvery     = 30 * time.Second
 	staleDue      = 24 * time.Hour
+	maxDueTries   = 8
 	subErrBackoff = 10 * time.Minute
 	staleTermAge  = 90 * 24 * time.Hour
 )
@@ -90,7 +92,11 @@ func (b *Bot) autoTick(ctx context.Context) {
 	now := b.d.Now()
 	for _, it := range e.Chats.TakeDue(now) {
 		r, ok := a.Rule(it.Rule)
-		if !ok || !r.On || now.Unix()-it.At > int64(staleDue/time.Second) {
+		origAt := it.OrigAt
+		if origAt == 0 {
+			origAt = it.At
+		}
+		if !ok || !r.On || now.Unix()-origAt > int64(staleDue/time.Second) {
 			continue
 		}
 		b.sendDue(ctx, r, it)
@@ -131,6 +137,7 @@ func (b *Bot) autoTick(ctx context.Context) {
 				_, ok := a.Rule(id)
 				return ok
 			})
+			e.Stats.PruneOlder("b.", staleTermAge)
 		}
 	}
 }
@@ -151,7 +158,7 @@ func (b *Bot) ownTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 		r  plus.Rule
 	}
 	var out []send
-	e.Chats.Each(func(tg int64, ch plus.Chat) {
+	e.Chats.EachLight(func(tg int64, ch *plus.Chat) {
 		if !ch.Start || ch.First == 0 || ch.Blocked != 0 {
 			return
 		}
@@ -182,7 +189,13 @@ func (b *Bot) ownTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 	if fresh {
 		byTg, _, _ = e.Users.Snapshot()
 	}
+	if len(out) == 0 {
+		return
+	}
+	w := wordsFor(b.config(ctx).Lang)
+	prepared := map[string]adminMsg{}
 	for _, s := range out {
+		hasSub := len(byTg[s.tg]) > 0
 		if s.r.Trigger == "no_sub" {
 			var subs []plus.Sub
 			var err error
@@ -197,10 +210,15 @@ func (b *Bot) ownTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 				}
 				continue
 			}
+			hasSub = false
 		}
 		e.Chats.MarkSent(s.tg, s.r.ID, t)
-		pm := b.prepareMsg(ctx, s.r.Message, "r."+s.r.ID)
-		b.queueAdmin(s.tg, pm, b.autoVars(ctx, wordsFor(b.config(ctx).Lang), pm.brand, s.tg, nil, nil), false, "notice", nil)
+		pm, ok := prepared[s.r.ID]
+		if !ok {
+			pm = b.prepareMsg(ctx, s.r.Message, "r."+s.r.ID)
+			prepared[s.r.ID] = pm
+		}
+		b.queueAdmin(s.tg, pm, b.autoVars(ctx, w, pm.brand, s.tg, nil, nil), hasSub, "notice", nil)
 	}
 }
 
@@ -253,7 +271,8 @@ func (b *Bot) autoEvent(ctx context.Context, e events.Event, u db.User) (replace
 		}
 		chats.MarkSent(e.TgID, r.ID, e.ID)
 		if r.Delay > 0 {
-			chats.AddDue(e.TgID, plus.Due{Rule: r.ID, At: now.Add(time.Duration(r.Delay) * time.Minute).Unix(), User: e.UserID, Event: e.ID})
+			dueAt := now.Add(time.Duration(r.Delay) * time.Minute).Unix()
+			chats.AddDue(e.TgID, plus.Due{Rule: r.ID, At: dueAt, OrigAt: dueAt, User: e.UserID, Event: e.ID})
 			continue
 		}
 		pm := b.prepareMsg(ctx, r.Message, "r."+r.ID)
@@ -278,7 +297,23 @@ func (b *Bot) sendDue(ctx context.Context, r plus.Rule, it plus.DueItem) {
 				return
 			}
 		default:
-			b.x.e.Chats.AddDue(it.TgID, plus.Due{Rule: it.Rule, At: b.d.Now().Add(time.Minute).Unix(), User: it.User, Event: it.Event})
+			tries := it.Tries + 1
+			if tries >= maxDueTries {
+				return
+			}
+			origAt := it.OrigAt
+			if origAt == 0 {
+				origAt = it.At
+			}
+			backoff := min(time.Minute<<min(tries-1, 5), 30*time.Minute)
+			b.x.e.Chats.AddDue(it.TgID, plus.Due{
+				Rule:   it.Rule,
+				At:     b.d.Now().Add(backoff).Unix(),
+				OrigAt: origAt,
+				Tries:  tries,
+				User:   it.User,
+				Event:  it.Event,
+			})
 			return
 		}
 	}
@@ -286,20 +321,21 @@ func (b *Bot) sendDue(ctx context.Context, r plus.Rule, it plus.DueItem) {
 		return
 	}
 	if sub != nil {
+		now := b.d.Now()
 		switch r.Trigger {
 		case "expired":
 			if sub.Works() {
 				return
 			}
 		case "expiring":
-			if sub.ExpiresAt == nil || sub.ExpiresAt.After(b.d.Now().Add(4*24*time.Hour)) {
+			if !sub.Works() || sub.ExpiresAt == nil || !sub.ExpiresAt.After(now) || sub.ExpiresAt.After(now.Add(4*24*time.Hour)) {
 				return
 			}
 		}
 	}
 	pm := b.prepareMsg(ctx, r.Message, "r."+r.ID)
 	pm.subject = it.User
-	b.queueAdmin(it.TgID, pm, b.autoVars(ctx, wordsFor(b.config(ctx).Lang), pm.brand, it.TgID, nil, sub), sub != nil && sub.Works(), "notice", nil)
+	b.queueAdmin(it.TgID, pm, b.autoVars(ctx, wordsFor(b.config(ctx).Lang), pm.brand, it.TgID, nil, sub), sub != nil, "notice", nil)
 }
 
 func (b *Bot) autoVars(ctx context.Context, w *words, brand string, tg int64, u *db.User, sub *plus.Sub) map[string]string {
@@ -330,7 +366,10 @@ func (b *Bot) prepareMsg(ctx context.Context, m plus.Message, tag string) adminM
 	pm := adminMsg{m: m, tag: tag, cfg: cfg, brand: b.brand(ctx), quiet: cfg.QuietNight}
 	for _, row := range m.Rows {
 		for _, a := range row {
-			if a.Status != "" || len(a.Tariffs) > 0 || strings.Contains(a.URL, "{") || a.Do == "qr" || a.Do == "copy" {
+			if a.Status != "" || a.Subs != "" || a.LabelMany != "" || len(a.Tariffs) > 0 ||
+				strings.Contains(a.URL, "{") || strings.Contains(a.Label, "{subs_count}") ||
+				strings.Contains(a.LabelMany, "{subs_count}") ||
+				a.Do == "qr" || a.Do == "copy" || a.Do == "subs" {
 				pm.personal = true
 			}
 		}
@@ -379,10 +418,22 @@ func (b *Bot) queueAdmin(chat int64, pm adminMsg, vars map[string]string, withSu
 		text := render(pm.m.Text, vars)
 		silent := pm.quiet && night(b.d.Now())
 		if media := pm.m.Attachment(); media != nil {
-			_, err := c.SendMedia(ctx, chat, media.Kind, media.Source, text, kb, silent)
-			return err
+			plain := html.UnescapeString(htmlTagRe.ReplaceAllString(text, ""))
+			if utf16Len(plain) <= telegramMaxCaptionUTF16 {
+				_, err := c.SendMedia(ctx, chat, media.Kind, media.Source, text, kb, silent)
+				if err == nil || !tgate.IsMediaError(err) {
+					return err
+				}
+				if b.x != nil {
+					b.x.onMediaRefused(media.Kind, err)
+				}
+			}
 		}
-		_, err := c.Send(ctx, chat, text, kb, silent)
+		fallbackText := text
+		if strings.TrimSpace(fallbackText) == "" {
+			fallbackText = "—"
+		}
+		_, err := c.Send(ctx, chat, fallbackText, kb, silent)
 		return err
 	}
 	counted := func(err error) {
@@ -413,7 +464,15 @@ func (b *Bot) messageSubscription(ctx context.Context, chat, id int64) (subsOf, 
 			if u.SDKOwner != chat {
 				return subsOf{}, nil
 			}
-			return subsOf{u: u, ok: true, n: 1}, nil
+			n := 1
+			if b.x != nil && b.x.e.Users != nil {
+				if byTg, _, sErr := b.x.e.Users.Snapshot(); sErr == nil {
+					if cnt := len(byTg[chat]); cnt > n {
+						n = cnt
+					}
+				}
+			}
+			return subsOf{u: u, ok: true, n: n}, nil
 		}
 	}
 	list, u, ok := b.subs(ctx, chat)
@@ -436,12 +495,15 @@ func (b *Bot) msgVars(w *words, brand string, tg int64, sub *plus.Sub) map[strin
 }
 
 func (b *Bot) TestMessage(ctx context.Context, chat int64, m plus.Message) error {
+	if b.x == nil {
+		return ErrNotHolder
+	}
 	if !b.Holds(ctx) {
 		return ErrNotHolder
 	}
 	done := make(chan error, 1)
 	var sub *plus.Sub
-	if b.x != nil && b.x.e.Users != nil {
+	if b.x.e.Users != nil {
 		if subs, err := b.x.e.Users.OfTg(ctx, chat); err == nil {
 			sub = pickSub(subs)
 		}
@@ -451,7 +513,7 @@ func (b *Bot) TestMessage(ctx context.Context, chat int64, m plus.Message) error
 	if sub != nil {
 		pm.subject = sub.ID
 	}
-	b.queueAdmin(chat, pm, vars, sub != nil && sub.Works(), "", func(err error) { done <- err })
+	b.queueAdmin(chat, pm, vars, sub != nil, "", func(err error) { done <- err })
 	select {
 	case err := <-done:
 		return err
@@ -506,6 +568,10 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 				continue
 			}
 			exp := s.ExpiresAt.Unix()
+			var (
+				fetched bool
+				fresh   plus.Sub
+			)
 			for _, r := range rules {
 				if !endDue(r, s, exp, t) {
 					continue
@@ -514,12 +580,21 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 				if e.Chats.Sent(tg, key) == exp {
 					continue
 				}
-				fresh, err := e.Users.One(ctx, s.ID)
-				if err != nil {
+				if !fetched {
+					var err error
+					fresh, err = e.Users.One(ctx, s.ID)
+					if err != nil {
+						b.x.auto.markSubFailed(s.ID, now)
+						break
+					}
+					fetched = true
+				}
+				if fresh.ExpiresAt == nil || fresh.ExpiresAt.Unix() != exp {
+					// Subscription was renewed or modified since the last snapshot: back off until next refresh.
 					b.x.auto.markSubFailed(s.ID, now)
 					break
 				}
-				if fresh.ExpiresAt == nil || fresh.ExpiresAt.Unix() != exp || !endDue(r, fresh, exp, t) {
+				if !endDue(r, fresh, exp, t) {
 					continue
 				}
 				e.Chats.MarkSent(tg, key, exp)
@@ -529,7 +604,7 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 					prepared[r.ID] = pm
 				}
 				pm.subject = fresh.ID
-				b.queueAdmin(tg, pm, b.msgVars(w, pm.brand, tg, &fresh), fresh.Works(), "notice", nil)
+				b.queueAdmin(tg, pm, b.msgVars(w, pm.brand, tg, &fresh), true, "notice", nil)
 			}
 		}
 	}
@@ -548,7 +623,7 @@ func endDue(r plus.Rule, s plus.Sub, exp, t int64) bool {
 		}
 	case "after_end":
 		due = exp + r.Delay*60
-		if s.Works() {
+		if s.Works() || s.State == "disabled" {
 			return false
 		}
 	default:

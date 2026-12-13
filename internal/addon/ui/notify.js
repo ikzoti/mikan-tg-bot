@@ -6,11 +6,14 @@ window.NotifyTab = (() => {
 
   let view = null;
   let saved = null;
+  let savedHash = "";
   let draft = null;
   let onChange = () => {};
   const openBuiltins = new Set();
   const openRules = new Set();
   const openHooks = new Set();
+  const MAX_RULES = 30;
+  const MAX_SAFE_CHAT_ID = 2 ** 52;
 
   const HOOK_META = {
     "payment.paid": { name: "Оплата получена", hint: "Подписка оплачена или продлена", vars: ["brand", "first_name", "user_id", "data_tariff_name", "data_kind", "data_term_days", "data_amount", "data_currency", "data_provider", "data_payment_id"] },
@@ -41,7 +44,12 @@ window.NotifyTab = (() => {
     });
   }
 
-  function dirty() { return !!(saved && draft && comparable(saved) !== comparable(draft)); }
+  function setSaved(a) {
+    saved = clone(a);
+    savedHash = comparable(saved);
+  }
+
+  function dirty() { return !!(saved && draft && savedHash !== comparable(draft)); }
   function getDraft() { return draft; }
 
   function renderBuiltins() {
@@ -182,8 +190,11 @@ window.NotifyTab = (() => {
         trigSel.value = r.trigger || "no_sub";
         trigSel.onchange = () => { r.trigger = trigSel.value; onChange(); renderRules(); };
 
-        const delayIn = el("input", { type: "number", min: "0", max: "86400", value: String(r.delay || 0) });
-        delayIn.oninput = () => { r.delay = Math.max(0, Number(delayIn.value) || 0); onChange(); };
+        const delayIn = el("input", { type: "number", min: "0", max: "86400", step: "1", value: String(r.delay || 0) });
+        delayIn.oninput = () => {
+          r.delay = Math.min(86400, Math.max(0, Math.trunc(Number(delayIn.value) || 0)));
+          onChange();
+        };
 
         const quickDelays = el("div", { class: "row wrap" }, ...[[0, "сразу"], [60, "1 ч"], [120, "2 ч"], [360, "6 ч"], [1440, "1 дн"], [4320, "3 дн"]].map(([m, lbl]) =>
           el("button", { type: "button", class: "btn tiny", text: lbl, onclick: () => { r.delay = m; delayIn.value = String(m); onChange(); } })));
@@ -287,23 +298,37 @@ window.NotifyTab = (() => {
 
       const card = el("div", { class: "subcard" }, head);
       if (isOpen) {
-        const ensureHook = () => {
-          if (!draft.hooks[typ]) draft.hooks[typ] = cur;
+        const pruneOrKeepHook = () => {
+          const hasMsg = Boolean((cur.message?.text || "").trim() || (cur.message?.rows && cur.message.rows.length) || attachment(cur.message || {}));
+          if (!cur.on && !cur.chat && !hasMsg) {
+            delete draft.hooks[typ];
+          } else {
+            draft.hooks[typ] = cur;
+          }
         };
         const onCb = el("input", { type: "checkbox" });
         onCb.checked = !!cur.on;
-        onCb.onchange = () => { ensureHook(); cur.on = onCb.checked; onChange(); renderHooks(); };
+        onCb.onchange = () => { cur.on = onCb.checked; pruneOrKeepHook(); onChange(); renderHooks(); };
 
         const chatIn = el("input", {
           type: "text", inputmode: "numeric", spellcheck: "false",
           value: cur.chat ? String(cur.chat) : "",
           placeholder: typ.startsWith("node.") ? "Обязательно: Telegram ID чата админа" : "Пусто — отправить подписчику из события",
         });
-        chatIn.oninput = () => {
-          ensureHook();
+        const checkChatValidity = () => {
           const v = chatIn.value.trim();
-          cur.chat = /^-?\d+$/.test(v) ? Number(v) : 0;
-          chatIn.classList.toggle("invalid", v !== "" && !/^-?\d+$/.test(v));
+          const num = /^-?\d+$/.test(v) ? Number(v) : NaN;
+          const badFormat = v !== "" && (!Number.isSafeInteger(num) || Math.abs(num) > MAX_SAFE_CHAT_ID);
+          const missingNodeChat = typ.startsWith("node.") && cur.on && !cur.chat;
+          chatIn.classList.toggle("invalid", badFormat || missingNodeChat);
+        };
+        checkChatValidity();
+        chatIn.oninput = () => {
+          const v = chatIn.value.trim();
+          const num = /^-?\d+$/.test(v) ? Number(v) : 0;
+          cur.chat = (/^-?\d+$/.test(v) && Number.isSafeInteger(num) && Math.abs(num) <= MAX_SAFE_CHAT_ID) ? num : 0;
+          checkChatValidity();
+          pruneOrKeepHook();
           onChange();
         };
 
@@ -311,7 +336,7 @@ window.NotifyTab = (() => {
         card.append(el("div", { class: "stack gap-top" },
           el("label", { class: "switch" }, onCb, el("span", { text: "Отправлять реакцию при событии " + typ })),
           el("div", { class: "field narrow-input" }, el("label", { text: "ID чата получателя (пусто = клиент из события)" }), chatIn),
-          messageEditor(cur.message, () => { ensureHook(); onChange(); }, meta.vars, meta.name)));
+          messageEditor(cur.message, () => { pruneOrKeepHook(); onChange(); }, meta.vars, meta.name)));
       }
       box.append(card);
     }
@@ -334,6 +359,12 @@ window.NotifyTab = (() => {
       };
     }
     $("rule-add").onclick = () => {
+      if (!draft) return;
+      draft.rules = draft.rules || [];
+      if (draft.rules.length >= MAX_RULES) {
+        K.showError(`Достигнут лимит автосообщений (${MAX_RULES}).`);
+        return;
+      }
       const id = newID();
       draft.rules.push({
         id, name: "Новое автосообщение", on: true, trigger: "no_sub", delay: 60,
@@ -354,15 +385,37 @@ window.NotifyTab = (() => {
       builtin: raw.builtin || {},
       hooks: raw.hooks || {},
     };
-    const serverChanged = !saved || comparable(incoming) !== comparable(saved);
+    const incomingHash = comparable(incoming);
+    const serverChanged = !saved || incomingHash !== savedHash;
     if (force || !saved || (serverChanged && !dirty())) {
-      saved = clone(incoming);
+      setSaved(incoming);
       draft = clone(incoming);
       renderBuiltins();
       renderRules();
       renderHooks();
     } else {
-      saved = clone(incoming);
+      setSaved(incoming);
+    }
+  }
+
+  function syncPreview() {
+    if (!view || !draft) return;
+    const firstKey = openBuiltins.values().next().value;
+    if (firstKey) {
+      const meta = (view.builtins || []).find((b) => b.key === firstKey);
+      const cur = (draft.builtin || {})[firstKey] || { mode: "", message: { text: "", rows: [] } };
+      if (meta) {
+        const pvText = cur.mode === "own" ? (cur.message?.text || "") : ((view.builtin_defaults || {})[firstKey] || "");
+        const pvRows = cur.mode === "own" ? (cur.message?.rows || []) : [];
+        setLivePreview({
+          subtitle: meta.name + " · с примером данных",
+          tip: cur.mode === "off" ? "Это уведомление сейчас выключено." : "Так уведомление придёт подписчику в Telegram.",
+          text: pvText,
+          rows: pvRows,
+          media: cur.mode === "own" ? attachment(cur.message || {}) : null,
+          sim: { status: "", tariff: "", sample: true },
+        });
+      }
     }
   }
 
@@ -374,5 +427,5 @@ window.NotifyTab = (() => {
     renderHooks();
   }
 
-  return { init, applyView, dirty, getDraft, revert };
+  return { init, applyView, dirty, getDraft, revert, syncPreview };
 })();

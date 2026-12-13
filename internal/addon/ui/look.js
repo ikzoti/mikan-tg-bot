@@ -33,41 +33,71 @@ window.LookTab = (() => {
     return items;
   }
 
+  const MAX_LIBRARY = 300;
+  const MAX_EMOJI_MAP = 150;
+
+  function filterLibrary() {
+    const box = $("lib-list");
+    const q = ($("lib-search").value || "").trim().toLowerCase();
+    const cards = box.querySelectorAll(".lib-card");
+    let shown = 0;
+    for (const card of cards) {
+      const hit = !q || (card.dataset.search || "").includes(q);
+      card.hidden = !hit;
+      if (hit) shown++;
+    }
+    const emptyEl = box.querySelector(".lib-empty-msg");
+    if (emptyEl) {
+      emptyEl.hidden = shown > 0;
+      emptyEl.textContent = cards.length ? "Ничего не найдено." : "Библиотека пуста. Добавьте эмодзи вручную или через «Импорт JSON».";
+    }
+  }
+
   function renderLibrary() {
     const box = $("lib-list");
     box.replaceChildren();
     draft.look.library = draft.look.library || [];
-    const q = ($("lib-search").value || "").trim().toLowerCase();
     const list = draft.look.library;
-    $("lib-count").textContent = `В библиотеке: ${list.length} / 300`;
+    $("lib-count").textContent = `В библиотеке: ${list.length} / ${MAX_LIBRARY}`;
 
-    const shown = list.filter((it) => !q || (it.name + " " + it.id + " " + (it.char || "")).toLowerCase().includes(q));
-    if (!shown.length) {
-      box.append(el("p", { class: "empty small", text: list.length ? "Ничего не найдено." : "Библиотека пуста. Добавьте эмодзи вручную или через «Импорт JSON»." }));
-      return;
-    }
+    const emptyEl = el("p", {
+      class: "empty small lib-empty-msg",
+      text: "Библиотека пуста. Добавьте эмодзи вручную или через «Импорт JSON».",
+    });
+    box.append(emptyEl);
 
-    for (const it of shown) {
-      const realIdx = list.indexOf(it);
+    for (const it of list) {
       const charIn = el("input", { type: "text", maxlength: "8", style: "width:54px;text-align:center", value: it.char || "", placeholder: "✨" });
       const nameIn = el("input", { type: "text", maxlength: "48", value: it.name || "", placeholder: "Название (напр. Подписка)" });
       const idIn = el("input", { type: "text", inputmode: "numeric", spellcheck: "false", value: it.id || "", placeholder: "ID эмодзи (5–25 цифр)" });
       const checkId = () => idIn.classList.toggle("invalid", !EMOJI_ID_RE.test(idIn.value.trim()));
       checkId();
 
-      charIn.oninput = () => { it.char = charIn.value; onChange(); };
-      nameIn.oninput = () => { it.name = nameIn.value; onChange(); };
-      idIn.oninput = () => { it.id = idIn.value.trim(); checkId(); onChange(); };
-
       const delBtn = el("button", {
         type: "button", class: "btn tiny danger", text: "×", title: "Удалить",
-        onclick: () => { list.splice(realIdx, 1); renderLibrary(); onChange(); },
+        onclick: () => {
+          const idx = list.indexOf(it);
+          if (idx >= 0) list.splice(idx, 1);
+          renderLibrary();
+          onChange();
+        },
       });
 
-      box.append(el("div", { class: "lib-card" },
+      const card = el("div", { class: "lib-card" },
         el("div", { class: "row" }, charIn, nameIn, delBtn),
-        idIn));
+        idIn);
+      const syncSearch = () => {
+        card.dataset.search = ((it.name || "") + " " + (it.id || "") + " " + (it.char || "")).toLowerCase();
+      };
+      syncSearch();
+
+      charIn.oninput = () => { it.char = charIn.value; syncSearch(); onChange(); };
+      nameIn.oninput = () => { it.name = nameIn.value; syncSearch(); onChange(); };
+      idIn.oninput = () => { it.id = idIn.value.trim(); checkId(); syncSearch(); onChange(); };
+
+      box.append(card);
     }
+    filterLibrary();
   }
 
   function renderEmojiMap() {
@@ -171,9 +201,16 @@ window.LookTab = (() => {
         input.dataset.key = t.key;
 
         const resetBtn = el("button", { type: "button", class: "btn tiny", text: "Сбросить", disabled: !val });
+        const row = el("div", { class: "text-row", "data-search": (t.title + " " + (t.default || "") + " " + val).toLowerCase() },
+          el("div", { class: "row between wrap" }, el("span", { class: "small", style: "font-weight:600", text: t.title }), resetBtn),
+          input,
+          t.vars ? el("small", { class: "muted", text: "Переменные: " + t.vars }) : null,
+          t.hint ? el("small", { class: "muted", text: t.hint }) : null,
+          isTpl ? el("div", {}, el("button", { type: "button", class: "btn tiny", text: "Взять за основу шаблон Mikan", onclick: () => setVal(t.base) })) : null);
         const setVal = (v) => {
           input.value = v;
           if (v.trim()) draft.texts[t.key] = v; else delete draft.texts[t.key];
+          row.dataset.search = (t.title + " " + (t.default || "") + " " + v).toLowerCase();
           resetBtn.disabled = !v;
           const n = items.filter((x) => (draft.texts[x.key] || "").trim()).length;
           badge.textContent = n ? "изменено: " + n : String(items.length);
@@ -183,13 +220,6 @@ window.LookTab = (() => {
         };
         input.oninput = () => setVal(input.value);
         resetBtn.onclick = () => setVal("");
-
-        const row = el("div", { class: "text-row", "data-search": (t.title + " " + (t.default || "") + " " + val).toLowerCase() },
-          el("div", { class: "row between wrap" }, el("span", { class: "small", style: "font-weight:600", text: t.title }), resetBtn),
-          input,
-          t.vars ? el("small", { class: "muted", text: "Переменные: " + t.vars }) : null,
-          t.hint ? el("small", { class: "muted", text: t.hint }) : null,
-          isTpl ? el("div", {}, el("button", { type: "button", class: "btn tiny", text: "Взять за основу шаблон Mikan", onclick: () => setVal(t.base) })) : null);
         det.append(row);
       }
       box.append(det);
@@ -208,13 +238,18 @@ window.LookTab = (() => {
         $("texts-count").hidden = btn.dataset.subtab !== "texts";
       };
     }
-    $("look-on").onchange = () => { draft.look.on = $("look-on").checked; onChange(); };
-    $("look-strip").onchange = () => { draft.look.strip_emoji = $("look-strip").checked; onChange(); };
-    $("lib-search").oninput = () => renderLibrary();
+    $("look-on").onchange = () => { if (!draft) return; draft.look.on = $("look-on").checked; onChange(); };
+    $("look-strip").onchange = () => { if (!draft) return; draft.look.strip_emoji = $("look-strip").checked; onChange(); };
+    $("lib-search").oninput = () => { if (!draft) return; filterLibrary(); };
     $("texts-search").oninput = () => filterTexts();
 
     $("lib-add").onclick = () => {
+      if (!draft) return;
       draft.look.library = draft.look.library || [];
+      if (draft.look.library.length >= MAX_LIBRARY) {
+        K.showError(`Достигнут лимит библиотеки эмодзи (${MAX_LIBRARY}).`);
+        return;
+      }
       draft.look.library.unshift({ id: "", name: "", char: "" });
       renderLibrary();
       onChange();
@@ -222,6 +257,7 @@ window.LookTab = (() => {
 
     $("lib-import-toggle").onclick = () => { $("lib-import-box").hidden = !$("lib-import-box").hidden; };
     $("lib-import-run").onclick = () => {
+      if (!draft) return;
       try {
         const items = parseBulkEmojiJSON($("lib-import-text").value);
         if (!items.length) {
@@ -232,7 +268,7 @@ window.LookTab = (() => {
         const existing = new Set(draft.look.library.map((x) => x.id));
         let added = 0;
         for (const it of items) {
-          if (!existing.has(it.id) && draft.look.library.length < 300) {
+          if (!existing.has(it.id) && draft.look.library.length < MAX_LIBRARY) {
             draft.look.library.push(it);
             existing.add(it.id);
             added++;
@@ -248,6 +284,11 @@ window.LookTab = (() => {
     };
 
     $("emoji-add").onclick = () => {
+      if (!draft) return;
+      if (emojiRows.length >= MAX_EMOJI_MAP) {
+        K.showError(`Достигнут лимит замен эмодзи (${MAX_EMOJI_MAP}).`);
+        return;
+      }
       emojiRows.push({ c: "", id: "" });
       renderEmojiMap();
     };
@@ -262,7 +303,7 @@ window.LookTab = (() => {
     draft = d;
     $("look-on").checked = !!draft.look.on;
     $("look-strip").checked = !!draft.look.strip_emoji;
-    for (const id of ["look-on", "look-strip", "lib-add", "lib-search", "emoji-add", "texts-search"]) $(id).disabled = false;
+    for (const id of ["look-on", "look-strip", "lib-add", "lib-search", "lib-import-toggle", "lib-import-run", "emoji-add", "texts-search"]) $(id).disabled = false;
     emojiRows = Object.entries(draft.look.emoji || {}).map(([c, id]) => ({ c, id }));
     renderLibrary();
     renderEmojiMap();

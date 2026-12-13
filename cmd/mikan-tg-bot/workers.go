@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	workerShards   = 8
-	workerQueueCap = 64
-	updateTimeout  = 15 * time.Second
+	workerShards      = 8
+	workerQueueCap    = 64
+	maxPendingPerChat = 8 // prevents one flooding chat from filling a shared shard and dropping other users
+	updateTimeout     = 15 * time.Second
 )
 
 // updatePool fans Telegram updates across fixed per-chat shards so one slow or
@@ -25,10 +26,13 @@ type updatePool struct {
 	wg        sync.WaitGroup
 	dropped   atomic.Int64
 	lastLogNs atomic.Int64
+
+	mu      sync.Mutex
+	pending map[int64]int
 }
 
 func newUpdatePool(handle func(context.Context, tgate.Update)) *updatePool {
-	p := &updatePool{handle: handle}
+	p := &updatePool{handle: handle, pending: map[int64]int{}}
 	for i := range p.shards {
 		p.shards[i] = make(chan tgate.Update, workerQueueCap)
 	}
@@ -61,7 +65,22 @@ func (p *updatePool) Start(ctx context.Context) {
 	}
 }
 
+func (p *updatePool) decPending(chatID int64) {
+	if chatID <= 0 {
+		return
+	}
+	p.mu.Lock()
+	if n := p.pending[chatID]; n <= 1 {
+		delete(p.pending, chatID)
+	} else {
+		p.pending[chatID] = n - 1
+	}
+	p.mu.Unlock()
+}
+
 func (p *updatePool) runOne(ctx context.Context, up tgate.Update) {
+	chatID := updateChatID(up)
+	defer p.decPending(chatID)
 	uctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
 	defer func() {
@@ -73,25 +92,41 @@ func (p *updatePool) runOne(ctx context.Context, up tgate.Update) {
 }
 
 // Submit routes an update to its per-chat shard without blocking the polling loop
-// if a single shard overflows under flood.
+// if a single chat or shard overflows under flood.
 func (p *updatePool) Submit(ctx context.Context, up tgate.Update) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	idx := chatShard(updateChatID(up))
+	chatID := updateChatID(up)
+	if chatID > 0 {
+		p.mu.Lock()
+		if p.pending[chatID] >= maxPendingPerChat {
+			p.mu.Unlock()
+			p.recordDrop(chatShard(chatID))
+			return false
+		}
+		p.pending[chatID]++
+		p.mu.Unlock()
+	}
+	idx := chatShard(chatID)
 	select {
 	case p.shards[idx] <- up:
 		return true
 	default:
-		n := p.dropped.Add(1)
-		if p.log != nil {
-			now := time.Now().UnixNano()
-			prev := p.lastLogNs.Load()
-			if now-prev >= int64(30*time.Second) && p.lastLogNs.CompareAndSwap(prev, now) {
-				p.log.Warn("update shard queue full, dropping excess updates", "shard", idx, "dropped_total", n)
-			}
-		}
+		p.decPending(chatID)
+		p.recordDrop(idx)
 		return false
+	}
+}
+
+func (p *updatePool) recordDrop(shard int) {
+	n := p.dropped.Add(1)
+	if p.log != nil {
+		now := time.Now().UnixNano()
+		prev := p.lastLogNs.Load()
+		if now-prev >= int64(30*time.Second) && p.lastLogNs.CompareAndSwap(prev, now) {
+			p.log.Warn("update shard queue full, dropping excess updates", "shard", shard, "dropped_total", n)
+		}
 	}
 }
 

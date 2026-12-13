@@ -149,7 +149,7 @@ func (o *Outbox) PurgeBulk() int {
 	var dropped []*job
 	for e := o.queues[prioBulk].Front(); e != nil; e = e.Next() {
 		j := e.Value.(*job)
-		if j.key != "" && o.byKey[j.key] == j {
+		if j.key != "" && o.byKey[j.key] == e {
 			delete(o.byKey, j.key)
 		}
 		dropped = append(dropped, j)

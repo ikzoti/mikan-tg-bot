@@ -19,18 +19,22 @@ import (
 
 	"mikanbot/internal/events"
 	"mikanbot/internal/plus"
+	"mikanbot/internal/textutil"
 )
 
 const (
-	queuePrefix      = "hook.queue."
-	donePrefix       = "hook.done."
-	dlqPrefix        = "hook.dlq."
-	maxAttempts      = 8
-	recentLimit      = 50
-	dlqTTL           = 14 * 24 * time.Hour
-	doneTTL          = 8 * 24 * time.Hour
+	queuePrefix       = "hook.queue."
+	donePrefix        = "hook.done."
+	dlqPrefix         = "hook.dlq."
+	maxAttempts       = 8
+	maxWebhookBody    = 48 << 10 // leaves headroom under Panel KV's 64 KiB value cap for envelope metadata
+	maxLastErrRunes   = 512
+	recentLimit       = 50
+	dlqTTL            = 14 * 24 * time.Hour
+	doneTTL           = 8 * 24 * time.Hour
 	idleDrainInterval = time.Minute
 	errDrainInterval  = 10 * time.Second
+	deliverTimeout    = 30 * time.Second
 )
 
 type queuedEvent struct {
@@ -45,6 +49,7 @@ type queuedEvent struct {
 type DeadEvent struct {
 	Key      string       `json:"key"`
 	Event    events.Event `json:"event"`
+	Next     int          `json:"next,omitempty"`
 	Attempts int          `json:"attempts"`
 	LastErr  string       `json:"last_err"`
 	FailedAt int64        `json:"failed_at"`
@@ -81,10 +86,17 @@ type Inbox struct {
 	recent         []LogEntry
 	lastReceivedAt int64
 	lastTestAt     int64
+	backoffUntil   map[string]int64 // in-memory skip cache so backed-off keys avoid 2 KV GETs per wake
 }
 
 func NewInbox(kv *plus.KV, conn *Connection) *Inbox {
-	return &Inbox{kv: kv, conn: conn, now: time.Now, wake: make(chan struct{}, 1)}
+	return &Inbox{
+		kv:           kv,
+		conn:         conn,
+		now:          time.Now,
+		wake:         make(chan struct{}, 1),
+		backoffUntil: map[string]int64{},
+	}
 }
 
 func (q *Inbox) record(entry LogEntry) {
@@ -122,9 +134,18 @@ func (q *Inbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if q.kv == nil || q.conn == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
 	if err != nil {
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		} else {
+			w.WriteHeader(http.StatusBadRequest)
+		}
 		return
 	}
 	c, err := q.conn.Get(r.Context())
@@ -234,22 +255,43 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 	}
 	nextWait := idleDrainInterval
 	noteWait := func(untilUnix int64, now time.Time) {
-		if d := time.Until(time.Unix(untilUnix, 0)); untilUnix > now.Unix() {
-			if d = time.Unix(untilUnix, 0).Sub(now); d < nextWait {
+		if untilUnix > now.Unix() {
+			if d := time.Unix(untilUnix, 0).Sub(now); d < nextWait {
 				nextWait = max(d, time.Second)
 			}
 		}
 	}
-	now := q.now()
+	active := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		active[k] = struct{}{}
+	}
+	q.mu.Lock()
+	for k := range q.backoffUntil {
+		if _, ok := active[k]; !ok {
+			delete(q.backoffUntil, k)
+		}
+	}
+	q.mu.Unlock()
+
 	for _, key := range keys {
 		if ctx.Err() != nil {
 			return errDrainInterval, ctx.Err()
 		}
+		now := q.now()
+		q.mu.Lock()
+		cachedNext := q.backoffUntil[key]
+		q.mu.Unlock()
+		if cachedNext > now.Unix() {
+			noteWait(cachedNext, now)
+			continue
+		}
+
 		idSuffix := strings.TrimPrefix(key, queuePrefix)
 		doneKey := donePrefix + idSuffix
 		_, _, err := q.kv.Get(ctx, doneKey)
 		if err == nil {
 			_ = q.kv.Delete(ctx, key)
+			q.clearBackoff(key)
 			continue
 		}
 		if !errors.Is(err, plus.ErrNotFound) {
@@ -257,6 +299,7 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 		}
 		data, _, err := q.kv.Get(ctx, key)
 		if errors.Is(err, plus.ErrNotFound) {
+			q.clearBackoff(key)
 			continue
 		}
 		if err != nil {
@@ -265,18 +308,25 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 		var item queuedEvent
 		if err := json.Unmarshal(data, &item); err != nil {
 			// Corrupted payload must never block the rest of the queue.
-			q.moveToDLQ(ctx, idSuffix, queuedEvent{}, "corrupt queue entry: "+err.Error())
+			if dlqErr := q.moveToDLQ(ctx, idSuffix, queuedEvent{}, "corrupt queue entry: "+err.Error()); dlqErr != nil {
+				return errDrainInterval, dlqErr
+			}
 			_ = q.kv.Delete(ctx, key)
+			q.clearBackoff(key)
 			continue
 		}
 		if item.NextAt > now.Unix() {
 			// Waiting for backoff; continue draining other events without head-of-line blocking.
+			q.setBackoff(key, item.NextAt)
 			noteWait(item.NextAt, now)
 			continue
 		}
 		var deliverErr error
 		for item.Next < len(deliver) {
-			if err := deliver[item.Next](ctx, item.Event); err != nil {
+			dctx, cancel := context.WithTimeout(ctx, deliverTimeout)
+			err := deliver[item.Next](dctx, item.Event)
+			cancel()
+			if err != nil {
 				deliverErr = err
 				break
 			}
@@ -287,21 +337,30 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 				}
 			}
 		}
+		now = q.now()
 		if deliverErr != nil {
 			item.Attempts++
-			item.LastErr = deliverErr.Error()
+			item.LastErr = textutil.ClipRunes(deliverErr.Error(), maxLastErrRunes)
 			if item.Attempts >= maxAttempts {
-				q.moveToDLQ(ctx, idSuffix, item, deliverErr.Error())
+				if dlqErr := q.moveToDLQ(ctx, idSuffix, item, item.LastErr); dlqErr != nil {
+					return errDrainInterval, dlqErr
+				}
 				_ = q.kv.Delete(ctx, key)
+				q.clearBackoff(key)
 				if log != nil {
 					log.Error("webhook moved to DLQ", "event_id", item.Event.ID, "type", item.Event.Type, "attempts", item.Attempts, "err", deliverErr)
 				}
 			} else {
 				item.NextAt = now.Add(retryDelay(item.Attempts)).Unix()
-				noteWait(item.NextAt, now)
-				if updated, mErr := json.Marshal(item); mErr == nil {
-					_, _ = q.kv.Put(ctx, key, updated, 0, 0)
+				updated, mErr := json.Marshal(item)
+				if mErr != nil {
+					return errDrainInterval, mErr
 				}
+				if _, putErr := q.kv.Put(ctx, key, updated, 0, 0); putErr != nil {
+					return errDrainInterval, putErr
+				}
+				q.setBackoff(key, item.NextAt)
+				noteWait(item.NextAt, now)
 				q.record(LogEntry{
 					ID:       item.Event.ID,
 					Type:     item.Event.Type,
@@ -321,6 +380,7 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 			return errDrainInterval, err
 		}
 		_ = q.kv.Delete(ctx, key)
+		q.clearBackoff(key)
 		q.record(LogEntry{
 			ID:       item.Event.ID,
 			Type:     item.Event.Type,
@@ -332,17 +392,38 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 	return nextWait, nil
 }
 
-func (q *Inbox) moveToDLQ(ctx context.Context, idSuffix string, item queuedEvent, reason string) {
+func (q *Inbox) setBackoff(key string, until int64) {
+	q.mu.Lock()
+	if q.backoffUntil == nil {
+		q.backoffUntil = map[string]int64{}
+	}
+	q.backoffUntil[key] = until
+	q.mu.Unlock()
+}
+
+func (q *Inbox) clearBackoff(key string) {
+	q.mu.Lock()
+	delete(q.backoffUntil, key)
+	q.mu.Unlock()
+}
+
+func (q *Inbox) moveToDLQ(ctx context.Context, idSuffix string, item queuedEvent, reason string) error {
 	now := q.now().Unix()
+	reason = textutil.ClipRunes(reason, maxLastErrRunes)
 	dead := DeadEvent{
 		Key:      idSuffix,
 		Event:    item.Event,
+		Next:     item.Next,
 		Attempts: item.Attempts,
 		LastErr:  reason,
 		FailedAt: now,
 	}
-	if b, err := json.Marshal(dead); err == nil {
-		_, _ = q.kv.Put(ctx, dlqPrefix+idSuffix, b, 0, dlqTTL)
+	b, err := json.Marshal(dead)
+	if err != nil {
+		return err
+	}
+	if _, err := q.kv.Put(ctx, dlqPrefix+idSuffix, b, 0, dlqTTL); err != nil {
+		return err
 	}
 	q.record(LogEntry{
 		ID:       item.Event.ID,
@@ -352,6 +433,7 @@ func (q *Inbox) moveToDLQ(ctx context.Context, idSuffix string, item queuedEvent
 		Attempts: item.Attempts,
 		Error:    reason,
 	})
+	return nil
 }
 
 // Diagnostics returns current queue depth, DLQ items, and recent delivery log.
@@ -425,13 +507,14 @@ func (q *Inbox) RetryDLQ(ctx context.Context, key string) error {
 	if dead.Event.Type == "" {
 		return errors.New("повреждённое событие нельзя повторить")
 	}
-	requeued, err := json.Marshal(queuedEvent{Event: dead.Event})
+	requeued, err := json.Marshal(queuedEvent{Event: dead.Event, Next: dead.Next})
 	if err != nil {
 		return err
 	}
 	if _, err := q.kv.Put(ctx, queuePrefix+key, requeued, 0, 0); err != nil {
 		return err
 	}
+	q.clearBackoff(queuePrefix + key)
 	_ = q.kv.Delete(ctx, dlqPrefix+key)
 	q.poke()
 	return nil

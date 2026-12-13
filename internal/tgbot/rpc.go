@@ -70,10 +70,10 @@ func (e *rpcError) Is(target error) bool {
 func codeOf(err error) rpcError {
 	for code, s := range rpcErrors {
 		if errors.Is(err, s) {
-			return rpcError{Code: code, Message: err.Error()}
+			return rpcError{Code: code, Message: code}
 		}
 	}
-	return rpcError{Code: "error", Message: err.Error()}
+	return rpcError{Code: "error", Message: "internal error"}
 }
 
 var (
@@ -87,12 +87,18 @@ var (
 // reachable, whatever else b has (Local's notices and broadcast targets are the panel's).
 func RPCHandler(b Backend) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if b == nil {
+			rpcWrite(w, http.StatusServiceUnavailable, map[string]any{"error": rpcError{Code: "error", Message: "backend unavailable"}})
+			return
+		}
 		name := r.PathValue("method")
 		var fn reflect.Value
 		switch {
 		case strings.HasPrefix(name, "Shop."):
-			if m, ok := shopType.MethodByName(strings.TrimPrefix(name, "Shop.")); ok {
-				fn = reflect.ValueOf(b.Shop()).MethodByName(m.Name)
+			if shop := b.Shop(); shop != nil {
+				if m, ok := shopType.MethodByName(strings.TrimPrefix(name, "Shop.")); ok {
+					fn = reflect.ValueOf(shop).MethodByName(m.Name)
+				}
 			}
 		case name != "Shop":
 			if m, ok := backendType.MethodByName(name); ok {
@@ -100,11 +106,11 @@ func RPCHandler(b Backend) http.Handler {
 			}
 		}
 		if !fn.IsValid() {
-			rpcWrite(w, http.StatusNotFound, map[string]any{"error": rpcError{Code: "no_method", Message: "no method " + name}})
+			rpcWrite(w, http.StatusNotFound, map[string]any{"error": rpcError{Code: "no_method", Message: "no method"}})
 			return
 		}
 		var raw []json.RawMessage
-		if err := json.NewDecoder(io.LimitReader(r.Body, rpcMaxBody)).Decode(&raw); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, rpcMaxBody)).Decode(&raw); err != nil {
 			rpcWrite(w, http.StatusBadRequest, map[string]any{"error": rpcError{Code: "bad_request", Message: "the body is a JSON array of the arguments"}})
 			return
 		}
@@ -156,10 +162,15 @@ type Remote struct {
 	shop        Shop
 }
 
-// NewRemote: hc nil is a client with a minute's timeout.
+// NewRemote: hc nil is a client with a minute's timeout and redirects disabled.
 func NewRemote(base, token string, hc *http.Client) *Remote {
 	if hc == nil {
-		hc = &http.Client{Timeout: time.Minute}
+		hc = &http.Client{
+			Timeout: time.Minute,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	r := &Remote{base: strings.TrimRight(base, "/"), token: token, hc: hc}
 	r.shop = remoteShop{r}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"time"
 
 	"mikanbot/internal/billing"
 	"mikanbot/internal/tgate"
@@ -15,9 +16,37 @@ import (
 // it. Callback data: gc checks the channel again, fp takes the free plan.
 
 // ungated are the screens the channel never stands in front of: paying, and renewing or
-// buying traffic for a subscription the account has. A payment already started is never
+// buying traffic/devices for a subscription the account has. A payment already started is never
 // blocked, and nobody is kept from paying for what they hold.
-var ungated = map[string]bool{"pn": true, "py": true, "tp": true, "t": true, "r": true, "x": true, "xk": true, "xp": true}
+var ungated = map[string]bool{
+	"pn": true, "py": true, "tp": true, "t": true, "r": true, "ru": true,
+	"x": true, "xk": true, "xp": true, "xu": true,
+	"e": true, "ep": true,
+}
+
+const gateFreshCooldown = 5 * time.Second
+
+// allowFreshGate throttles uncached getChatMember calls per user to prevent Telegram API amplification.
+func (b *Bot) allowFreshGate(chat int64) bool {
+	now := b.d.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.gcLast == nil {
+		b.gcLast = map[int64]time.Time{}
+	}
+	if prev, ok := b.gcLast[chat]; ok && now.Sub(prev) < gateFreshCooldown {
+		return false
+	}
+	if len(b.gcLast) >= 2000 {
+		for id, t := range b.gcLast {
+			if now.Sub(t) >= gateFreshCooldown {
+				delete(b.gcLast, id)
+			}
+		}
+	}
+	b.gcLast[chat] = now
+	return true
+}
 
 // passes: chat may see the menu. The gate is off, the account is in the channel, or the
 // channel cannot be asked: then nobody is locked out for the panel's trouble, the log
@@ -25,6 +54,9 @@ var ungated = map[string]bool{"pn": true, "py": true, "tp": true, "t": true, "r"
 func (b *Bot) passes(ctx context.Context, cfg Config, chat int64, fresh bool) bool {
 	if !cfg.Channel.Gate() {
 		return true
+	}
+	if fresh && !b.allowFreshGate(chat) {
+		fresh = false
 	}
 	in, err := b.d.Backend.Member(ctx, cfg.Channel.Chat, chat, fresh)
 	return in || err != nil
@@ -78,8 +110,10 @@ func (b *Bot) takeFree(ctx context.Context, cfg Config, w *words, chat int64) (s
 		return html.EscapeString(w.freeFail), home
 	}
 	what := u.Name
-	if t, err := b.d.Backend.Tariff(ctx, u.TariffID.Int64); err == nil {
-		what = billing.Describe(t, t.DurationDays, cfg.Lang)
+	if u.TariffID.Valid {
+		if t, err := b.d.Backend.Tariff(ctx, u.TariffID.Int64); err == nil {
+			what = billing.Describe(t, t.DurationDays, cfg.Lang)
+		}
 	}
 	return fmt.Sprintf(html.EscapeString(w.freeDone), html.EscapeString(what)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.trialOpen, CallbackData: "m"}}}}
 }

@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"mikanbot/internal/billing"
 	"mikanbot/internal/db"
@@ -126,13 +125,15 @@ func (b *Bot) screenMedia(key string) *plus.Media {
 
 var htmlTagRe = regexp.MustCompile(`<[^>]+>`)
 
+const telegramMaxCaptionUTF16 = 1024
+
 // screenPage wraps a system screen with its optional media attachment, automatically falling
-// back to plain text if dynamic content exceeds Telegram's caption limit (1024 chars).
+// back to plain text if dynamic content exceeds Telegram's 1024 UTF-16 code-unit caption limit.
 func (b *Bot) screenPage(key, text string, kb *tgate.Keyboard) menuPage {
 	p := textPage(text, kb)
 	if m := b.screenMedia(key); m != nil {
 		plain := html.UnescapeString(htmlTagRe.ReplaceAllString(text, ""))
-		if utf8.RuneCountInString(plain) <= plus.MaxPhotoText {
+		if utf16Len(plain) <= telegramMaxCaptionUTF16 {
 			p.media = m
 		}
 	}
@@ -158,12 +159,18 @@ var (
 )
 
 // fillTemplate is a template made the bot's HTML: a line with a variable that came out empty
-// is left out, the variables are filled in as text, the lists (already HTML) as they are.
+// is left out (except inline-optional markers like {mark}), the variables are filled in as
+// text, the lists (already HTML) as they are.
 func fillTemplate(tpl string, vars, lists map[string]string) string {
 	var lines []string
 	for _, line := range strings.Split(strings.ReplaceAll(tpl, "\r\n", "\n"), "\n") {
 		drop := false
 		for _, m := range varRe.FindAllStringSubmatch(line, -1) {
+			if m[1] == "mark" {
+				// {mark} is an inline-optional marker (e.g. " ✓" on current sub, "" on others)
+				// and must never drop non-current items from a list line.
+				continue
+			}
 			v, isVar := vars[m[1]]
 			l, isList := lists[m[1]]
 			if isVar && strings.TrimSpace(v) == "" || isList && strings.TrimSpace(l) == "" {
@@ -179,13 +186,22 @@ func fillTemplate(tpl string, vars, lists map[string]string) string {
 	if v == nil {
 		v = map[string]string{}
 	}
-	marks := map[string]string{}
+	// Strip NUL bytes from variable values so user data can never collide with list sentinels.
+	for k, val := range v {
+		if strings.IndexByte(val, 0) >= 0 {
+			v[k] = strings.ReplaceAll(val, "\x00", "")
+		}
+	}
+	marks := make(map[string]string, len(lists))
+	idx := 0
 	for name, list := range lists {
-		// A mark no Markdown or escaping touches, swapped for the list after.
-		mark := "PLUSxLIST" + strings.ReplaceAll(name, "_", "x") + "xEND"
+		// A NUL-framed sentinel that Markdown, HTML escaping, and sanitized vars cannot contain.
+		mark := "\x00LIST" + strconv.Itoa(idx) + "\x00"
+		idx++
 		v[name], marks[mark] = mark, list
 	}
-	out := render(strings.Join(lines, "\n"), v)
+	src := strings.ReplaceAll(strings.Join(lines, "\n"), "\x00", "")
+	out := render(src, v)
 	for mark, list := range marks {
 		out = strings.ReplaceAll(out, mark, list)
 	}
@@ -305,6 +321,10 @@ func expandPoolLines(tpl string, pools []string, vars map[string]string) string 
 // mikan's screen has; ok false without a template. When many is true and sub.screen_many is set,
 // that multi-subscription template is used instead of sub.screen.
 func (b *Bot) subScreenText(ctx context.Context, w *words, userID int64, vars map[string]string, linkLine string, many bool) (string, bool) {
+	return b.subScreenTextWithPools(ctx, w, userID, vars, linkLine, many, nil)
+}
+
+func (b *Bot) subScreenTextWithPools(ctx context.Context, w *words, userID int64, vars map[string]string, linkLine string, many bool, precomputedPools []string) (string, bool) {
 	tpl := ""
 	if many {
 		tpl = b.tpl(tplSubMany)
@@ -316,7 +336,10 @@ func (b *Bot) subScreenText(ctx context.Context, w *words, userID int64, vars ma
 		return "", false
 	}
 	v := maps.Clone(vars)
-	pl := b.poolLines(ctx, w, userID)
+	pl := precomputedPools
+	if pl == nil && strings.Contains(tpl, "{pools}") {
+		pl = b.poolLines(ctx, w, userID)
+	}
 	tpl = expandPoolLines(tpl, pl, v)
 	text := fillTemplate(tpl, v, nil)
 	if linkLine != "" {
@@ -332,27 +355,30 @@ func (b *Bot) tariffVars(w *words, o billing.Offer, lang string) map[string]stri
 	v := map[string]string{
 		"tariff": t.Name, "limits": limits, "price": w.cheapest(o), "description": t.Description,
 		"terms":   strings.TrimSuffix(billing.DescribeOffer(o, lang), " · "+limits),
-		"traffic": "без лимита", "devices": "", "speed": "",
+		"traffic": w.noLimit, "devices": "", "speed": "",
 	}
 	if t.TrafficLimit.Valid {
-		v["traffic"] = strconv.FormatInt(t.TrafficLimit.Int64>>30, 10) + " ГБ"
+		v["traffic"] = w.bytes(t.TrafficLimit.Int64)
 	}
 	if t.DeviceLimit.Valid {
 		v["devices"] = strconv.FormatInt(t.DeviceLimit.Int64, 10)
 	}
 	if t.SpeedLimit.Valid {
-		v["speed"] = strconv.FormatInt(t.SpeedLimit.Int64, 10) + " Мбит/с"
+		unit := " Мбит/с"
+		if lang == "en" {
+			unit = " Mbit/s"
+		}
+		v["speed"] = strconv.FormatInt(t.SpeedLimit.Int64, 10) + unit
 	}
 	return v
 }
 
 // shopListText is the list of tariffs (buying and renewing) by the templates.
-func (b *Bot) shopListText(ctx context.Context, w *words, title, notice string, offers []billing.Offer) (string, bool) {
+func (b *Bot) shopListText(ctx context.Context, lang string, w *words, title, notice string, offers []billing.Offer) (string, bool) {
 	screen, item, ok := b.templates(tplShopList, tplShopItem)
 	if !ok {
 		return "", false
 	}
-	lang := b.lang(ctx)
 	items := make([]string, 0, len(offers))
 	for _, o := range offers {
 		items = append(items, fillTemplate(item, b.tariffVars(w, o, lang), nil))
@@ -367,12 +393,11 @@ func (b *Bot) shopListText(ctx context.Context, w *words, title, notice string, 
 
 // tariffText is one tariff's screen by the template: its terms to pick (term nil) or the
 // ways to pay for one term.
-func (b *Bot) tariffText(ctx context.Context, w *words, o billing.Offer, term *billing.OfferTerm, question string) (string, bool) {
+func (b *Bot) tariffText(ctx context.Context, lang string, w *words, o billing.Offer, term *billing.OfferTerm, question string) (string, bool) {
 	tpl := b.tpl(tplTariff)
 	if tpl == "" {
 		return "", false
 	}
-	lang := b.lang(ctx)
 	v := b.tariffVars(w, o, lang)
 	v["question"], v["about"], v["term"] = question, v["limits"], v["terms"]
 	if term != nil {
@@ -383,27 +408,30 @@ func (b *Bot) tariffText(ctx context.Context, w *words, o billing.Offer, term *b
 	return fillTemplate(tpl, v, nil), true
 }
 
-// connectText is the screen to connect a device by the template.
-func (b *Bot) connectText(ctx context.Context, u db.User) (string, bool) {
+// connectTextWithLink is the screen to connect a device by the template.
+func (b *Bot) connectTextWithLink(ctx context.Context, u db.User, link string) (string, bool) {
 	tpl := b.tpl(tplConnect)
 	if tpl == "" {
 		return "", false
 	}
-	return fillTemplate(tpl, map[string]string{"link": b.subURL(ctx, u), "name": u.Name, "brand": b.brand(ctx)}, nil), true
+	return fillTemplate(tpl, map[string]string{"link": link, "name": u.Name, "brand": b.brand(ctx)}, nil), true
 }
 
 // trafficText is the list of traffic packages by the templates.
-func (b *Bot) trafficText(ctx context.Context, w *words, u db.User, offers []billing.PackageOffer, notice string) (string, bool) {
+func (b *Bot) trafficText(ctx context.Context, lang string, w *words, u db.User, offers []billing.PackageOffer, notice string) (string, bool) {
 	screen, item, ok := b.templates(tplTraffic, tplTrafficItem)
 	if !ok {
 		return "", false
 	}
-	lang := b.lang(ctx)
 	items := make([]string, 0, len(offers))
 	for _, o := range offers {
 		pool := o.Pool
 		if pool == "" {
-			pool = "основной трафик"
+			if lang == "en" {
+				pool = "main traffic"
+			} else {
+				pool = "основной трафик"
+			}
 		}
 		items = append(items, fillTemplate(item, map[string]string{
 			"package": o.Package.Name, "about": billing.DescribePackage(o.Package, o.Pool, lang), "pool": pool,
@@ -418,9 +446,9 @@ func (b *Bot) trafficText(ctx context.Context, w *words, u db.User, offers []bil
 	return withNoticeHTML(notice, text), true
 }
 
-// devicesText is the list of a subscription's devices by the templates; what mikan's screen
-// computed comes along.
-func (b *Bot) devicesText(ctx context.Context, w *words, u db.User, devs []db.BoundDevice, used map[int64]int64,
+// devicesTextWithCount is the list of a subscription's devices by the templates; what mikan's
+// screen computed comes along (avoiding duplicate DeviceCount RPCs).
+func (b *Bot) devicesTextWithCount(ctx context.Context, w *words, u db.User, devs []db.BoundDevice, offset, totalDevs int, devLabel string, used map[int64]int64,
 	rules domain.UnbindState, waiting bool, notice string, now time.Time) (string, bool) {
 	screen, item, ok := b.templates(tplDevices, tplDeviceItem)
 	if !ok {
@@ -451,16 +479,16 @@ func (b *Bot) devicesText(ctx context.Context, w *words, u db.User, devs []db.Bo
 		seen := w.ago(time.Unix(d.LastSeen, 0), now)
 		meta = append(meta, seen)
 		items = append(items, fillTemplate(item, map[string]string{
-			"n": strconv.Itoa(i + 1), "name": deviceName(w, d), "info": strings.Join(meta, " · "),
+			"n": strconv.Itoa(offset + i + 1), "name": deviceName(w, d), "info": strings.Join(meta, " · "),
 			"model": cmp.Or(model, d.Model), "os": cmp.Or(os, strings.TrimSpace(d.Os+" "+d.OsVersion)), "app": app, "traffic": traffic, "seen": seen,
 		}, nil))
 	}
 	list := joinItems(item, items)
-	if len(devs) == 0 {
+	if totalDevs == 0 {
 		list = html.EscapeString(w.devicesNone)
 	}
 	note := ""
-	if len(devs) > 0 {
+	if totalDevs > 0 {
 		parts := []string{w.devicesNote}
 		if !domain.BindsDevices(u.DeviceMode) {
 			parts = append(parts, linkWordsFor(w).onlineNote)
@@ -479,17 +507,9 @@ func (b *Bot) devicesText(ctx context.Context, w *words, u db.User, devs []db.Bo
 		note = strings.Join(parts, " ")
 	}
 	wait := notice
-	if wait == "" && !rules.Next.IsZero() && len(devs) > 0 {
+	if wait == "" && !rules.Next.IsZero() && totalDevs > 0 {
 		wait = fmt.Sprintf(w.wait, b.when(w, rules.Next))
 	}
-	count, _ := b.d.Backend.DeviceCount(ctx, u.ID)
-	devices := strconv.FormatInt(count, 10)
-	switch {
-	case u.DeviceLimit.Valid && !domain.BindsDevices(u.DeviceMode):
-		devices = fmt.Sprintf(linkWordsFor(w).onlineLimit, strconv.FormatInt(u.DeviceLimit.Int64, 10))
-	case u.DeviceLimit.Valid:
-		devices = fmt.Sprintf(w.trafficOf, devices, strconv.FormatInt(u.DeviceLimit.Int64, 10))
-	}
-	return fillTemplate(screen, map[string]string{"title": w.devicesTitle, "devices": devices, "note": note, "wait": wait},
+	return fillTemplate(screen, map[string]string{"title": w.devicesTitle, "devices": devLabel, "note": note, "wait": wait},
 		map[string]string{"list": list}), true
 }

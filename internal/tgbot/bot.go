@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"mikanbot/internal/db"
 	"mikanbot/internal/guard"
@@ -39,6 +40,8 @@ type Bot struct {
 	transfers     map[int64]transfer
 	refused       map[string]time.Time
 	lastRefusedGC time.Time
+	gcLast        map[int64]time.Time // per-user cooldown on uncached getChatMember ("gc") checks
+	answerSem     chan struct{}       // bounds concurrent answerCallbackQuery goroutines
 
 	x *ext
 }
@@ -47,10 +50,19 @@ func New(d Deps) *Bot {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
+	if d.Log == nil {
+		d.Log = slog.New(slog.DiscardHandler)
+	}
 	if d.Guard == nil {
 		d.Guard = guard.New(guard.DefaultConfig(), d.Now)
 	}
-	return &Bot{d: d, transfers: map[int64]transfer{}, refused: map[string]time.Time{}}
+	return &Bot{
+		d:         d,
+		transfers: map[int64]transfer{},
+		refused:   map[string]time.Time{},
+		gcLast:    map[int64]time.Time{},
+		answerSem: make(chan struct{}, 8),
+	}
 }
 
 // Guard returns the active anti-abuse guard for diagnostics and live config updates.
@@ -121,12 +133,16 @@ func (b *Bot) Update(ctx context.Context, up tgate.Update) {
 	}
 }
 
-var (
-	linkInText  = regexp.MustCompile(`https?://\S+`)
-	nativeToken = regexp.MustCompile(`^[A-Za-z0-9]{24}$`)
-)
+var linkInText = regexp.MustCompile(`https?://\S+`)
 
 const maxLinksRead = 3
+
+func linkThrottleNotice(lang string) string {
+	if lang == "en" {
+		return "Too many link attempts in a row. Please try again later."
+	}
+	return "Слишком много попыток подключения подряд. Попробуйте позже."
+}
 
 func (b *Bot) onMessage(ctx context.Context, m *tgate.Message) {
 	chat := m.Chat.ID
@@ -140,25 +156,28 @@ func (b *Bot) onMessage(ctx context.Context, m *tgate.Message) {
 	switch {
 	case strings.HasPrefix(text, "/start "):
 		if !b.d.Guard.AllowLinkAttempt(chat) {
-			notice = "Слишком много попыток подключения подряд. Попробуйте позже."
+			notice = linkThrottleNotice(cfg.Lang)
 		} else {
 			notice = b.linkByCode(ctx, w, chat, who(m.From), strings.TrimSpace(strings.TrimPrefix(text, "/start ")))
 		}
 	default:
 		if linkInText.MatchString(text) {
-			if !b.d.Guard.AllowLinkAttempt(chat) {
-				notice = "Слишком много попыток подключения подряд. Попробуйте позже."
-			} else {
-				notice = b.linkByAddress(ctx, w, chat, who(m.From), text)
-			}
+			notice = b.linkByAddress(ctx, cfg.Lang, w, chat, who(m.From), text)
 		}
 	}
 	b.freshMenu(chat, notice)
 }
 
 func (b *Bot) freshMenu(chat int64, notice string) {
+	var (
+		once sync.Once
+		page menuPage
+	)
 	b.d.Outbox.Reply(chat, "menu:"+strconv.FormatInt(chat, 10), 1, func(ctx context.Context, c *tgate.Client) error {
-		return b.sendMenu(ctx, c, chat, notice)
+		once.Do(func() {
+			page = b.screen(ctx, b.config(ctx), chat, "m", notice)
+		})
+		return b.replaceMenu(ctx, c, chat, page)
 	})
 }
 
@@ -206,21 +225,34 @@ func (b *Bot) answer(ctx context.Context, id string) {
 	if !b.firstAnswer(id) {
 		return
 	}
-	b.d.Go(func() { b.answerNow(ctx, id) })
+	b.d.Go(func() {
+		select {
+		case b.answerSem <- struct{}{}:
+			defer func() { <-b.answerSem }()
+		case <-ctx.Done():
+			return
+		}
+		b.answerNow(ctx, id)
+	})
 }
 
 func (b *Bot) onPress(ctx context.Context, q *tgate.CallbackQuery) {
 	chat, msg := q.Message.Chat.ID, q.Message.MessageID
 	b.answer(ctx, q.ID)
-	data, notice := b.act(ctx, chat, q.Data)
+	cfg := b.config(ctx)
+	data, notice := b.act(ctx, cfg, chat, q.Data)
+	// Build the screen (and run any side-effecting billing/trial RPCs) ONCE in the per-chat
+	// update worker before queueing into Outbox: Outbox retries will never double-charge or
+	// re-run mutations, and slow payment providers cannot starve the 4 Outbox workers.
+	page := b.screen(ctx, cfg, chat, data, notice)
+	hasText := q.Message.Text != ""
 	b.d.Outbox.Press(chat, "edit:"+strconv.FormatInt(chat, 10)+":"+strconv.FormatInt(msg, 10), func(ctx context.Context, c *tgate.Client) error {
-		page := b.screen(ctx, b.config(ctx), chat, data, notice)
-		if page.media != nil || page.qr != "" || q.Message.Text == "" {
+		if page.media != nil || page.qr != "" || !hasText {
 			return b.replaceMenu(ctx, c, chat, page)
 		}
 		if err := c.Edit(ctx, chat, msg, page.text, page.kb); err != nil {
 			var ae *tgate.APIError
-			if errors.As(err, &ae) && ae.Code == 429 {
+			if !errors.As(err, &ae) || ae.Code == 429 || ae.Code >= 500 {
 				return err
 			}
 			return b.replaceMenu(ctx, c, chat, page)
@@ -241,7 +273,7 @@ func (b *Bot) linkByCode(ctx context.Context, w *words, chat int64, name, code s
 	return b.link(ctx, w, chat, name, id)
 }
 
-func (b *Bot) linkByAddress(ctx context.Context, w *words, chat int64, name, text string) string {
+func (b *Bot) linkByAddress(ctx context.Context, lang string, w *words, chat int64, name, text string) string {
 	var seen bool
 	for _, raw := range linkInText.FindAllString(text, maxLinksRead) {
 		u, err := url.Parse(strings.TrimRight(raw, ".,;:!?)]}>\"'»"))
@@ -250,6 +282,10 @@ func (b *Bot) linkByAddress(ctx context.Context, w *words, chat int64, name, tex
 		}
 		if u.Path != "" && u.Path != "/" {
 			seen = true
+		}
+		// Consume one anti-bruteforce token per URL checked so multi-URL messages cannot multiply attempts 3x.
+		if !b.d.Guard.AllowLinkAttempt(chat) {
+			return linkThrottleNotice(lang)
 		}
 		if id, ok := b.d.Backend.UserOfAddress(ctx, u.Path); ok {
 			return b.link(ctx, w, chat, name, id)
@@ -353,8 +389,27 @@ func (b *Bot) setTransferBlock(ctx context.Context, userID, chat int64, ttl time
 	}
 }
 
+func (b *Bot) clearTransferBlock(ctx context.Context, userID, chat int64) {
+	rk := refusedKey(userID, chat)
+	b.mu.Lock()
+	delete(b.refused, rk)
+	b.mu.Unlock()
+	if b.d.KV != nil {
+		_ = b.d.KV.Delete(ctx, refuseKVPrefix+rk)
+	}
+}
+
 func (b *Bot) askOwner(ctx context.Context, w *words, chat int64, name string, u db.User, owner int64) string {
 	now := b.d.Now()
+	b.mu.Lock()
+	// Check active pending request from this chat BEFORE isTransferBlocked so double-taps show
+	// "we asked the owner" instead of a false "owner refused" while the request is still pending.
+	if t, open := b.transfers[u.ID]; open && !now.After(t.until) && t.to == chat {
+		b.mu.Unlock()
+		return w.transferAsked
+	}
+	b.mu.Unlock()
+
 	if b.isTransferBlocked(ctx, u.ID, chat, now) {
 		return w.transferDeniedNew
 	}
@@ -401,8 +456,13 @@ func (b *Bot) askOwner(ctx context.Context, w *words, chat int64, name string, u
 	}, func(err error) {
 		if err != nil {
 			b.mu.Lock()
-			delete(b.transfers, u.ID)
+			if cur, ok := b.transfers[u.ID]; ok && cur.to == chat {
+				delete(b.transfers, u.ID)
+			}
 			b.mu.Unlock()
+			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			b.clearTransferBlock(cctx, u.ID, chat)
+			cancel()
 		}
 	})
 	return w.transferAsked
@@ -504,4 +564,13 @@ func labelOf(cfg Config, action, def string) string {
 		}
 	}
 	return def
+}
+
+// utf16Len returns the length of s in UTF-16 code units, matching Telegram's entity/caption limits.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
 }

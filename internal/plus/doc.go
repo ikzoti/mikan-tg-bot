@@ -112,6 +112,22 @@ func (d *Doc[T]) Run(ctx context.Context) {
 	}
 }
 
+// Validate normalizes and validates next (including the 64 KiB KV cap) without saving.
+func (d *Doc[T]) Validate(next T) error {
+	d.norm(&next)
+	if err := d.valid(&next, d.Get()); err != nil {
+		return err
+	}
+	b, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	if len(b) > 64<<10 {
+		return &FieldError{"", "слишком много данных: ограничение KV панели — 64 КБ, сократите тексты"}
+	}
+	return nil
+}
+
 func (d *Doc[T]) Save(ctx context.Context, next T, stamp func(*T, int64)) (*T, error) {
 	d.save.Lock()
 	defer d.save.Unlock()

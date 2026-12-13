@@ -136,11 +136,11 @@ window.K = (() => {
     }
   }
 
-  function ask(btn, question, yes, yesLabel = "Да") {
+  function ask(btn, question, yes, yesLabel = "Да", onCancel = null) {
     const box = el("span", { class: "ask-box" },
       el("span", { text: question }),
       el("button", { type: "button", class: "btn tiny danger", text: yesLabel, onclick: () => { box.replaceWith(btn); yes(); } }),
-      el("button", { type: "button", class: "btn tiny", text: "Отмена", onclick: () => box.replaceWith(btn) }));
+      el("button", { type: "button", class: "btn tiny", text: "Отмена", onclick: () => { box.replaceWith(btn); if (onCancel) onCancel(); } }));
     btn.replaceWith(box);
   }
 
@@ -152,29 +152,44 @@ window.K = (() => {
   // **bold**, *italic*, _italic_, __underline__, ~~strike~~, ||spoiler||, `code`, ```block```, > quote, # heading, [label](url).
   function fillVarsHTML(s, sampleVars) {
     return s.replace(/\{([a-z0-9_]+)\}/g, (m, k) => {
-      if (sampleVars && sampleVars[k] != null) return escHTML(sampleVars[k]);
+      if (sampleVars && Object.prototype.hasOwnProperty.call(sampleVars, k) && sampleVars[k] != null) {
+        return escHTML(sampleVars[k]);
+      }
       return `<span class="var-hl">${m}</span>`;
     });
   }
 
   function renderInline(src, sampleVars) {
-    const codeTokens = [];
+    const tokens = [];
     let s = escHTML(src);
-    s = s.replace(/`([^`\n]+)`/g, (_, inner) => {
-      const idx = codeTokens.push(`<code>${fillVarsHTML(inner, sampleVars)}</code>`) - 1;
-      return `\u0000CODE${idx}\u0000`;
-    });
+    let mark = "\uE000";
+    while (s.includes(mark)) mark += "\uE001";
+    const hold = (html) => `${mark}${tokens.push(html) - 1}${mark}`;
+    const formatPlain = (part) => {
+      let out = part;
+      out = out.replace(/\\([*_~`|[\]\\])/g, (_, ch) => hold(ch));
+      out = out.replace(/`([^`\n]+)`/g, (_, inner) => hold(`<code>${fillVarsHTML(inner, sampleVars)}</code>`));
+      out = out.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+      out = out.replace(/__(.+?)__/g, "<u>$1</u>");
+      out = out.replace(/~~(.+?)~~/g, "<s>$1</s>");
+      out = out.replace(/\|\|(.+?)\|\|/g, '<span class="tg-spoiler" title="Спойлер (наведите)">$1</span>');
+      out = out.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, "$1<i>$2</i>");
+      out = out.replace(/(^|[^\w_])_([^_\n]+)_(?!_)/g, "$1<i>$2</i>");
+      return fillVarsHTML(out, sampleVars);
+    };
+    s = s.replace(/\\([*_~`|[\]\\])/g, (_, ch) => hold(ch));
+    s = s.replace(/`([^`\n]+)`/g, (_, inner) => hold(`<code>${fillVarsHTML(inner, sampleVars)}</code>`));
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|tg:\/\/[^\s)]+)\)/g, (_, label, href) => {
-      return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+      const safeLabel = formatPlain(label);
+      return hold(`<a href="${href}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`);
     });
-    s = s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
-    s = s.replace(/__(.+?)__/g, "<u>$1</u>");
-    s = s.replace(/~~(.+?)~~/g, "<s>$1</s>");
-    s = s.replace(/\|\|(.+?)\|\|/g, '<span class="tg-spoiler" title="Спойлер (наведите)">$1</span>');
-    s = s.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, "$1<i>$2</i>");
-    s = s.replace(/(^|[^\w_])_([^_\n]+)_(?!_)/g, "$1<i>$2</i>");
-    s = fillVarsHTML(s, sampleVars);
-    return s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)]);
+    s = formatPlain(s);
+    const tokRe = new RegExp(`${mark}(\\d+)${mark}`, "g");
+    // Unwrap up to 2 passes (e.g. escaped char or code token nested inside a link label).
+    for (let pass = 0; pass < 2 && s.includes(mark); pass++) {
+      s = s.replace(tokRe, (_, i) => tokens[Number(i)]);
+    }
+    return s;
   }
 
   function renderMarkdown(text, sampleVars) {
@@ -189,7 +204,7 @@ window.K = (() => {
         while (j < lines.length && !/^ {0,3}```\s*$/.test(lines[j])) {
           block.push(lines[j++]);
         }
-        out.push(`<pre>${escHTML(block.join("\n"))}</pre>`);
+        out.push(`<pre>${fillVarsHTML(escHTML(block.join("\n")), sampleVars)}</pre>`);
         i = j + 1;
         continue;
       }
@@ -269,6 +284,10 @@ window.K = (() => {
       closePopover();
     }
   });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && activePopover) closePopover();
+  });
+  window.addEventListener("resize", () => { if (activePopover) closePopover(); });
 
   function emojiInput(value, onChange, placeholder = "ID эмодзи") {
     const input = el("input", {
@@ -328,10 +347,13 @@ window.K = (() => {
           onclick: () => { input.value = ""; validate(); onChange(""); closePopover(); },
         });
         pop.append(el("div", { class: "row between" }, el("b", { text: "Библиотека эмодзи" }), clearBtn), el("div", { class: "gap-top-sm" }, search), listBox);
+        pop.style.maxWidth = "calc(100vw - 24px)";
         document.body.append(pop);
         const rect = trigger.getBoundingClientRect();
-        pop.style.left = Math.max(12, Math.min(window.innerWidth - 332, rect.left - 240)) + "px";
-        pop.style.top = Math.max(12, Math.min(window.innerHeight - 370, rect.bottom + 6)) + "px";
+        const popW = pop.offsetWidth || 320;
+        const popH = pop.offsetHeight || 360;
+        pop.style.left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left - popW + rect.width)) + "px";
+        pop.style.top = Math.max(12, Math.min(window.innerHeight - popH - 12, rect.bottom + 6)) + "px";
         activePopover = pop;
         renderList();
         search.focus();
@@ -609,9 +631,10 @@ window.K = (() => {
     bubble.append(body);
 
     const lib = appCtx.getLibrary() || [];
+    const libMap = new Map(lib.map((x) => [x.id, x]));
     const stripEmoji = Boolean(appCtx.getSettings()?.look?.strip_emoji);
     const iconChar = (id) => {
-      const found = lib.find((x) => x.id === id);
+      const found = libMap.get(id);
       return found && found.char ? found.char : "◆";
     };
     const displayLabel = (label, hasIcon) => {

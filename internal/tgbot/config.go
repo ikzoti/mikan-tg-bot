@@ -129,6 +129,7 @@ func (c *Config) Validate() error {
 		}
 		switch b.Action {
 		case "url":
+			b.URL = strings.TrimSpace(b.URL)
 			if !tgate.SafeURL(b.URL) {
 				return ErrButtonURL
 			}
@@ -146,7 +147,13 @@ func (c *Config) Validate() error {
 		if b.Action == "url" || b.Action == "page" {
 			// Custom buttons keep their id: the callback data points at it.
 			if b.ID == "" || slices.Contains(builtins, b.ID) || len(b.ID) > 16 || strings.ContainsAny(b.ID, ": ") || seen["id:"+b.ID] {
-				b.ID = "c" + strconv.Itoa(i+1)
+				for n := i + 1; ; n++ {
+					cand := "c" + strconv.Itoa(n)
+					if !seen["id:"+cand] {
+						b.ID = cand
+						break
+					}
+				}
 			}
 			seen["id:"+b.ID] = true
 			if b.Action == "url" {

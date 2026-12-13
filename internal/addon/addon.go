@@ -100,13 +100,20 @@ func Serve(ctx context.Context, listen string, d Deps) error {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	defer serveCancel()
+	shutdownDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
+		defer close(shutdownDone)
+		<-serveCtx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+	err = srv.Serve(ln)
+	serveCancel()
+	<-shutdownDone
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
@@ -157,7 +164,7 @@ func Handler(d Deps) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; font-src 'self' data:; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; font-src 'self' data:; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'")
 		if r.Header.Get("If-None-Match") == tag {
 			w.WriteHeader(http.StatusNotModified)
 			return
@@ -332,18 +339,8 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 		}
 	}
 	if d.Users != nil {
-		if byTg, at, err := d.Users.Snapshot(); err == nil {
+		if _, at, err := d.Users.Snapshot(); err == nil {
 			v.SubscribersReady = !at.IsZero()
-			seen := map[string]bool{}
-			for _, subs := range byTg {
-				for _, s := range subs {
-					if s.TariffName != "" && !seen[s.TariffName] {
-						seen[s.TariffName] = true
-						v.Tariffs = append(v.Tariffs, s.TariffName)
-					}
-				}
-			}
-			slices.Sort(v.Tariffs)
 		}
 	}
 
@@ -363,14 +360,31 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 		sc.mu.Unlock()
 	}
 	if !cacheHit {
+		allOK := true
 		if d.Brand != nil && v.SDKReady {
 			bctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			v.Brand = strings.TrimSpace(d.Brand(bctx))
+			if bctx.Err() != nil {
+				allOK = false
+			}
 			cancel()
 		}
 		if d.BuiltinDefaults != nil {
 			bctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			v.BuiltinDefaults, v.PanelNotify = d.BuiltinDefaults(bctx), d.PanelNotify(bctx)
+			v.BuiltinDefaults = d.BuiltinDefaults(bctx)
+			if d.PanelNotify != nil {
+				v.PanelNotify = d.PanelNotify(bctx)
+			}
+			if bctx.Err() != nil {
+				allOK = false
+			}
+			cancel()
+		} else if d.PanelNotify != nil {
+			bctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			v.PanelNotify = d.PanelNotify(bctx)
+			if bctx.Err() != nil {
+				allOK = false
+			}
 			cancel()
 		}
 		var sdkTariffs []string
@@ -386,10 +400,26 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 				slices.Sort(clean)
 				sdkTariffs = slices.Compact(clean)
 				v.Tariffs = slices.Clone(sdkTariffs)
+			} else {
+				allOK = false
 			}
 			cancel()
 		}
-		if sc != nil {
+		if len(v.Tariffs) == 0 && d.Users != nil {
+			if byTg, _, err := d.Users.Snapshot(); err == nil {
+				seen := map[string]bool{}
+				for _, subs := range byTg {
+					for _, s := range subs {
+						if s.TariffName != "" && !seen[s.TariffName] {
+							seen[s.TariffName] = true
+							v.Tariffs = append(v.Tariffs, s.TariffName)
+						}
+					}
+				}
+				slices.Sort(v.Tariffs)
+			}
+		}
+		if sc != nil && allOK {
 			sc.mu.Lock()
 			sc.at = time.Now()
 			sc.sdkReady = v.SDKReady
@@ -398,6 +428,20 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 			sc.panelNotify = v.PanelNotify
 			sc.tariffs = sdkTariffs
 			sc.mu.Unlock()
+		}
+	}
+	if len(v.Tariffs) == 0 && d.Users != nil {
+		if byTg, _, err := d.Users.Snapshot(); err == nil {
+			seen := map[string]bool{}
+			for _, subs := range byTg {
+				for _, s := range subs {
+					if s.TariffName != "" && !seen[s.TariffName] {
+						seen[s.TariffName] = true
+						v.Tariffs = append(v.Tariffs, s.TariffName)
+					}
+				}
+			}
+			slices.Sort(v.Tariffs)
 		}
 	}
 	if d.Bot != nil {
@@ -488,7 +532,12 @@ func broadcastStatus(ctx context.Context, d Deps) (broadcastView, error) {
 
 func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 	var c rpcCall
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxRPCBody)).Decode(&c); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRPCBody)).Decode(&c); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, apiError{Code: "too_large", Message: "размер запроса превысил 1 МБ"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, apiError{Code: "bad_request", Message: "ожидался корректный JSON (до 1 МБ)"})
 		return
 	}
@@ -585,8 +634,12 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
 
 	case "PUT /menu":
+		if d.Menu == nil {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "конструктор меню недоступен"})
+			return
+		}
 		var next plus.Menu
-		if !decodeBody(w, c.Body, &next) || d.Menu == nil {
+		if !decodeBody(w, c.Body, &next) {
 			return
 		}
 		if _, err := d.Menu.Save(r.Context(), next, func(m *plus.Menu, t int64) { m.Saved = t }); err != nil {
@@ -600,8 +653,12 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
 
 	case "PUT /auto":
+		if d.Auto == nil {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "автоматизации недоступны"})
+			return
+		}
 		var next plus.Auto
-		if !decodeBody(w, c.Body, &next) || d.Auto == nil {
+		if !decodeBody(w, c.Body, &next) {
 			return
 		}
 		if _, err := d.Auto.Save(r.Context(), next, func(a *plus.Auto, t int64) { a.Saved = t }); err != nil {
@@ -620,11 +677,15 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 		writeJSON(w, http.StatusOK, v)
 
 	case "POST /broadcast/estimate":
+		if d.Bot == nil {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рассылки недоступны"})
+			return
+		}
 		var in struct {
 			Audience string   `json:"audience"`
 			Tariffs  []string `json:"tariffs"`
 		}
-		if !decodeBody(w, c.Body, &in) || d.Bot == nil {
+		if !decodeBody(w, c.Body, &in) {
 			return
 		}
 		n, err := d.Bot.AudienceEstimate(in.Audience, in.Tariffs)
@@ -635,8 +696,12 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 		writeJSON(w, http.StatusOK, map[string]int{"count": n})
 
 	case "POST /broadcast":
+		if d.Bot == nil {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рассылки недоступны"})
+			return
+		}
 		var j plus.Broadcast
-		if !decodeBody(w, c.Body, &j) || d.Bot == nil {
+		if !decodeBody(w, c.Body, &j) {
 			return
 		}
 		if _, err := d.Bot.StartBroadcast(r.Context(), j); err != nil {
@@ -648,6 +713,7 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 
 	case "POST /broadcast/cancel":
 		if d.Bot == nil {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рассылки недоступны"})
 			return
 		}
 		if _, err := d.Bot.CancelBroadcast(r.Context()); err != nil {
@@ -658,10 +724,14 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 		writeJSON(w, http.StatusOK, v)
 
 	case "POST /chats/import":
+		if d.Chats == nil {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "хранилище чатов недоступно"})
+			return
+		}
 		var in struct {
 			IDs []int64 `json:"ids"`
 		}
-		if !decodeBody(w, c.Body, &in) || d.Chats == nil {
+		if !decodeBody(w, c.Body, &in) {
 			return
 		}
 		if len(in.IDs) > maxImport {
@@ -709,11 +779,15 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
 
 	case "POST /test":
+		if d.Bot == nil {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "бот недоступен"})
+			return
+		}
 		var in struct {
 			Chat    int64        `json:"chat"`
 			Message plus.Message `json:"message"`
 		}
-		if !decodeBody(w, c.Body, &in) || d.Bot == nil {
+		if !decodeBody(w, c.Body, &in) {
 			return
 		}
 		in.Message.Normalize()
@@ -764,24 +838,23 @@ func importBundle(ctx context.Context, d Deps, in bundle) error {
 	if in.Kind != bundleKind {
 		return &plus.FieldError{Field: "import", Message: "неподдерживаемый формат: нужен файл из «Выгрузить настройки» этого бота"}
 	}
+	// Pre-validate every section (including custom text checks and 64 KiB KV caps) before writing anything.
 	if in.Settings != nil {
-		s := *in.Settings
-		s.Normalize()
-		if err := s.Valid(); err != nil {
+		if err := d.Set.Validate(*in.Settings); err != nil {
 			return err
 		}
 	}
 	if in.Menu != nil && d.Menu != nil {
-		m := *in.Menu
-		m.Normalize()
-		if err := m.Valid(); err != nil {
+		if err := d.Menu.Validate(*in.Menu); err != nil {
 			return err
 		}
 	}
 	if in.Auto != nil && d.Auto != nil {
 		a := *in.Auto
-		a.Normalize()
-		if err := a.Valid(); err != nil {
+		for i := range a.Rules {
+			a.Rules[i].Created = 0
+		}
+		if err := d.Auto.Validate(a); err != nil {
 			return err
 		}
 	}
@@ -865,6 +938,7 @@ type tokenCache struct {
 	mu       sync.Mutex
 	token    string
 	mod      time.Time
+	size     int64
 	checked  time.Time
 }
 
@@ -876,21 +950,21 @@ func (t *tokenCache) matches(got string) bool {
 	defer t.mu.Unlock()
 	since := time.Since(t.checked)
 	if since > 2*time.Second || (!eq(got, t.token) && since > 200*time.Millisecond) {
-		t.reload()
+		t.reload(!eq(got, t.token))
 	}
 	return t.token != "" && eq(got, t.token)
 }
 
 func eq(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
-func (t *tokenCache) reload() {
+func (t *tokenCache) reload(force bool) {
 	t.checked = time.Now()
 	fi, err := os.Stat(t.path)
 	if err != nil {
-		t.token = ""
+		t.token, t.mod, t.size = "", time.Time{}, 0
 		return
 	}
-	if fi.ModTime().Equal(t.mod) {
+	if !force && fi.ModTime().Equal(t.mod) && fi.Size() == t.size {
 		return
 	}
 	f, err := os.Open(t.path)
@@ -909,8 +983,8 @@ func (t *tokenCache) reload() {
 	}
 	a, ok := st.Adapters[t.id]
 	if !ok || a.Source != "external" {
-		t.token, t.mod = "", fi.ModTime()
+		t.token, t.mod, t.size = "", fi.ModTime(), fi.Size()
 		return
 	}
-	t.token, t.mod = a.Token, fi.ModTime()
+	t.token, t.mod, t.size = a.Token, fi.ModTime(), fi.Size()
 }

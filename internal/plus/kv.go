@@ -118,7 +118,7 @@ func (k *KV) Delete(ctx context.Context, key string) error {
 func (k *KV) Keys(ctx context.Context, prefix string) ([]string, error) {
 	var out []string
 	after := ""
-	for {
+	for range 1000 {
 		q := url.Values{"prefix": {prefix}, "limit": {"1000"}}
 		if after != "" {
 			q.Set("after", after)
@@ -150,11 +150,12 @@ func (k *KV) Keys(ctx context.Context, prefix string) ([]string, error) {
 		for _, x := range page.Keys {
 			out = append(out, x.Key)
 		}
-		if page.Next == "" {
+		if page.Next == "" || page.Next == after {
 			return out, nil
 		}
 		after = page.Next
 	}
+	return out, errors.New("kv list: pagination did not terminate")
 }
 
 // Update performs optimistic read-modify-write under key.

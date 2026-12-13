@@ -259,7 +259,7 @@
               <p class="hint">Сохраните ID эмодзи с понятными именами — они появятся в пикере ✨ во всех кнопках. Для отображения нужен Telegram Premium у владельца бота.</p>
             </div>
             <div class="row wrap">
-              <button type="button" class="btn small" id="lib-import-toggle">Импорт JSON</button>
+              <button type="button" class="btn small" id="lib-import-toggle" disabled>Импорт JSON</button>
               <button type="button" class="btn small primary" id="lib-add" disabled>+ Эмодзи</button>
             </div>
           </div>
@@ -268,7 +268,7 @@
             <label for="lib-import-text">Вставьте JSON (<code>{"Имя": "5397..."}</code>, <code>[{"name":"QR","id":"5247..."}]</code> или <code>emoji_ids.json</code>)</label>
             <textarea autocomplete="off" id="lib-import-text" rows="4" spellcheck="false" placeholder='{"Подписка": "5400060968216599913", "Поддержка": "5397874997366667679"}' class="gap-top-sm"></textarea>
             <div class="row wrap gap-top-sm">
-              <button type="button" class="btn small primary" id="lib-import-run">Импортировать</button>
+              <button type="button" class="btn small primary" id="lib-import-run" disabled>Импортировать</button>
               <small id="lib-import-state" class="muted"></small>
             </div>
           </div>
@@ -308,7 +308,7 @@
               <h2>Системные фразы и статусы</h2>
               <p class="hint">Надписи кнопок, статусы подписки, сообщения об оплате и ошибках. Полные экраны (Подписка, Подключение, Устройства, Магазин) и их медиа настраиваются в «Меню и экраны».</p>
             </div>
-            <button type="button" class="btn small" id="goto-sys-screens" style="flex-shrink:0">Системные экраны</button>
+            <button type="button" class="btn small" id="goto-sys-screens" style="flex-shrink:0" disabled>Системные экраны</button>
           </div>
           <input autocomplete="off" type="text" id="texts-search" class="narrow-input gap-top" placeholder="Поиск по фразам (Устройства, Назад, пробный)…" disabled>
           <div id="texts-list" class="gap-top-sm"></div>

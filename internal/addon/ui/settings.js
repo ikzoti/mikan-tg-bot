@@ -6,13 +6,21 @@
 
   let view = null;
   let savedSettings = null;
+  let savedSettingsHash = "";
   let draftSettings = null;
   let saving = false;
+  let statusEpoch = 0;
+  let savebarTimer = null;
   let activeTab = "menu";
   let initialTabPicked = false;
+  let sdkSaving = false;
+  let hookSaving = false;
+  let exporting = false;
+  let clearingDLQ = false;
+  const MAX_SAFE_CHAT_ID = 2 ** 52;
 
-  function normalizeSettings(raw) {
-    const s = clone(raw || {});
+  function normalizeSettings(raw, deepCopy = true) {
+    const s = deepCopy ? clone(raw || {}) : (raw || {});
     const look = s.look || {};
     const guard = s.guard || {};
     const screenMedia = {};
@@ -30,27 +38,34 @@
       guard: {
         enabled: !!guard.enabled,
         msg_rate: Number(guard.msg_rate) || 1.5,
-        msg_burst: Number(guard.msg_burst) || 6,
-        link_max_attempts: Number(guard.link_max_attempts) || 5,
-        link_window_min: Number(guard.link_window_min) || 10,
-        transfer_cooldown_hours: Number(guard.transfer_cooldown_hours) || 6,
+        msg_burst: Math.trunc(Number(guard.msg_burst)) || 6,
+        link_max_attempts: Math.trunc(Number(guard.link_max_attempts)) || 5,
+        link_window_min: Math.trunc(Number(guard.link_window_min)) || 10,
+        transfer_cooldown_hours: Math.trunc(Number(guard.transfer_cooldown_hours)) || 6,
       },
       texts: s.texts || {},
       screen_media: screenMedia,
       subs_in_sub: !!s.subs_in_sub,
-      test_chat: Number(s.test_chat) || 0,
+      test_chat: Math.trunc(Number(s.test_chat)) || 0,
     };
   }
 
   function settingsComparable(s) {
-    return JSON.stringify(normalizeSettings(s));
+    return JSON.stringify(normalizeSettings(s, false));
+  }
+
+  function setSavedSettings(norm) {
+    savedSettings = clone(norm);
+    savedSettingsHash = settingsComparable(savedSettings);
   }
 
   function settingsDirty() {
-    return !!(savedSettings && draftSettings && settingsComparable(savedSettings) !== settingsComparable(draftSettings));
+    return !!(savedSettings && draftSettings && savedSettingsHash !== settingsComparable(draftSettings));
   }
 
-  function updateSavebar() {
+  function updateSavebarNow() {
+    clearTimeout(savebarTimer);
+    savebarTimer = null;
     const parts = [];
     if (MenuTab.dirty()) parts.push("меню");
     if (NotifyTab.dirty()) parts.push("уведомления");
@@ -60,6 +75,11 @@
     if (parts.length) {
       $("savebar-text").textContent = "Несохранённые изменения: " + parts.join(", ");
     }
+  }
+
+  function updateSavebar() {
+    clearTimeout(savebarTimer);
+    savebarTimer = setTimeout(updateSavebarNow, 100);
   }
 
   function showTab(name) {
@@ -79,6 +99,8 @@
     } else if (name === "settings") {
       loadDiagnostics();
       MenuTab.syncPreview();
+    } else if (name === "notify") {
+      NotifyTab.syncPreview?.();
     } else if (name === "menu" || name === "look") {
       MenuTab.syncPreview();
     }
@@ -181,8 +203,12 @@
           onclick: async () => {
             retryBtn.disabled = true;
             const r = await rpc("POST", "/dlq/retry", { key: item.key }, 15000);
-            if (r.status === 200) renderDiagnostics(r.body);
-            else showError(failText(r));
+            if (r.status === 200 && r.body && typeof r.body === "object") {
+              renderDiagnostics(r.body);
+            } else {
+              retryBtn.disabled = false;
+              showError(failText(r));
+            }
           },
         });
         const delBtn = el("button", {
@@ -190,8 +216,12 @@
           onclick: async () => {
             delBtn.disabled = true;
             const r = await rpc("POST", "/dlq/delete", { key: item.key }, 15000);
-            if (r.status === 200) renderDiagnostics(r.body);
-            else showError(failText(r));
+            if (r.status === 200 && r.body && typeof r.body === "object") {
+              renderDiagnostics(r.body);
+            } else {
+              delBtn.disabled = false;
+              showError(failText(r));
+            }
           },
         });
         dlqBox.append(el("div", { class: "subcard gap-top-sm" },
@@ -217,7 +247,7 @@
     const table = el("table", { class: "log-table" },
       el("thead", {}, el("tr", {}, el("th", { text: "Время" }), el("th", { text: "Событие" }), el("th", { text: "Статус" }), el("th", { text: "Детали" }))),
       el("tbody", {}, ...recent.slice(0, 25).map((e) => {
-        const [stTxt, stCls] = statusMap[e.status] || [e.status, ""];
+        const [stTxt, stCls] = Object.prototype.hasOwnProperty.call(statusMap, e.status) ? statusMap[e.status] : [e.status, ""];
         return el("tr", {},
           el("td", { text: fmtTime(e.at) }),
           el("td", {}, el("code", { text: e.type })),
@@ -229,22 +259,25 @@
 
   async function loadDiagnostics() {
     const r = await rpc("GET", "/diagnostics", undefined, 15000);
-    if (r.status === 200) renderDiagnostics(r.body);
+    if (r.status === 200 && r.body && typeof r.body === "object") renderDiagnostics(r.body);
   }
 
   function applyStatus(v, force = false) {
+    if (!v || typeof v !== "object") return;
     view = v;
     renderHeader(v);
+    $("goto-sys-screens").disabled = false;
     const incomingSettings = normalizeSettings(v.settings || v.defaults);
-    const serverChanged = !savedSettings || settingsComparable(incomingSettings) !== settingsComparable(savedSettings);
+    const incomingHash = settingsComparable(incomingSettings);
+    const serverChanged = !savedSettings || incomingHash !== savedSettingsHash;
     if (force || !savedSettings || (serverChanged && !settingsDirty())) {
-      savedSettings = clone(incomingSettings);
+      setSavedSettings(incomingSettings);
       draftSettings = clone(incomingSettings);
       bindSettingsInputs(draftSettings);
       LookTab.bindDraft(v, draftSettings);
       MenuTab.bindSettings(draftSettings);
     } else {
-      savedSettings = clone(incomingSettings);
+      setSavedSettings(incomingSettings);
       LookTab.updateView(v);
     }
     MenuTab.applyView(v, force);
@@ -254,16 +287,20 @@
       initialTabPicked = true;
       showTab(v.sdk_ready ? "menu" : "settings");
     }
-    updateSavebar();
+    updateSavebarNow();
     $("app").setAttribute("aria-busy", "false");
   }
 
   async function loadStatus(first) {
+    if (!first && saving) return;
+    const epoch = statusEpoch;
     const r = first ? await rpc("GET", "/status", undefined, 2500, 8) : await rpc("GET", "/status", undefined, 20000);
-    if (r.status !== 200) {
+    if (r.status !== 200 || !r.body || typeof r.body !== "object") {
       showError(failText(r));
       return;
     }
+    // Discard stale background poll results if a save started or finished while this GET was in flight.
+    if (!first && (saving || epoch !== statusEpoch)) return;
     showError("");
     applyStatus(r.body, first);
   }
@@ -271,41 +308,54 @@
   async function saveAll() {
     if (saving) return;
     saving = true;
+    statusEpoch++;
     $("save-btn").disabled = true;
     showError("");
     try {
       let latest = view;
       if (settingsDirty()) {
-        const r = await rpc("PUT", "/settings", draftSettings, 20000, 2);
-        if (r.status !== 200) { showError(failText(r)); return; }
+        const payload = clone(draftSettings);
+        const r = await rpc("PUT", "/settings", payload, 20000, 2);
+        if (r.status !== 200 || !r.body || typeof r.body !== "object") { showError(failText(r)); return; }
         latest = r.body;
+        view = latest;
         const norm = normalizeSettings(latest.settings || latest.defaults);
-        savedSettings = clone(norm);
+        setSavedSettings(norm);
         draftSettings = clone(norm);
         bindSettingsInputs(draftSettings);
         LookTab.bindDraft(latest, draftSettings);
         MenuTab.bindSettings(draftSettings);
+        renderHeader(latest);
       }
       if (MenuTab.dirty()) {
-        const r = await rpc("PUT", "/menu", MenuTab.getDraft(), 20000, 2);
-        if (r.status !== 200) { showError(failText(r)); return; }
+        const payload = clone(MenuTab.getDraft());
+        const r = await rpc("PUT", "/menu", payload, 20000, 2);
+        if (r.status !== 200 || !r.body || typeof r.body !== "object") { showError(failText(r)); return; }
         latest = r.body;
+        view = latest;
         MenuTab.applyView(latest, true);
+        renderHeader(latest);
       }
       if (NotifyTab.dirty()) {
-        const r = await rpc("PUT", "/auto", NotifyTab.getDraft(), 20000, 2);
-        if (r.status !== 200) { showError(failText(r)); return; }
+        const payload = clone(NotifyTab.getDraft());
+        const r = await rpc("PUT", "/auto", payload, 20000, 2);
+        if (r.status !== 200 || !r.body || typeof r.body !== "object") { showError(failText(r)); return; }
         latest = r.body;
+        view = latest;
         NotifyTab.applyView(latest, true);
+        renderHeader(latest);
       }
-      view = latest;
-      renderHeader(latest);
-      updateSavebar();
+      if (latest) {
+        view = latest;
+        renderHeader(latest);
+      }
+      updateSavebarNow();
       toast("Сохранено");
     } finally {
+      statusEpoch++;
       saving = false;
       $("save-btn").disabled = false;
-      updateSavebar();
+      updateSavebarNow();
     }
   }
 
@@ -326,7 +376,10 @@
   });
   NotifyTab.init(updateSavebar);
   BroadcastTab.init();
-  LookTab.init(updateSavebar);
+  LookTab.init(() => {
+    updateSavebar();
+    if (activeTab === "look" || activeTab === "menu") MenuTab.syncPreview();
+  });
 
   for (const b of document.querySelectorAll('.tabs [role="tab"]')) {
     b.onclick = () => showTab(b.dataset.tab);
@@ -352,35 +405,41 @@
     MenuTab.revert();
     NotifyTab.revert();
     showError("");
-    updateSavebar();
+    updateSavebarNow();
   };
 
   // Guard & Test Chat inputs
   $("test-chat").oninput = () => {
+    if (!draftSettings) return;
     const v = $("test-chat").value.trim();
-    draftSettings.test_chat = /^\d+$/.test(v) ? Number(v) : 0;
-    $("test-chat").classList.toggle("invalid", v !== "" && !/^\d+$/.test(v));
+    const num = /^\d+$/.test(v) ? Number(v) : 0;
+    const valid = v === "" || (Number.isSafeInteger(num) && num > 0 && num <= MAX_SAFE_CHAT_ID);
+    draftSettings.test_chat = valid && num > 0 ? num : 0;
+    $("test-chat").classList.toggle("invalid", !valid);
     updateSavebar();
   };
   $("guard-enabled").onchange = () => {
+    if (!draftSettings) return;
     draftSettings.guard.enabled = $("guard-enabled").checked;
     syncGuardFieldsDisabled(draftSettings.guard.enabled);
     updateSavebar();
   };
-  $("guard-rate").oninput = () => { draftSettings.guard.msg_rate = Number($("guard-rate").value) || 1.5; updateSavebar(); };
-  $("guard-burst").oninput = () => { draftSettings.guard.msg_burst = Number($("guard-burst").value) || 6; updateSavebar(); };
-  $("guard-links").oninput = () => { draftSettings.guard.link_max_attempts = Number($("guard-links").value) || 5; updateSavebar(); };
-  $("guard-win").oninput = () => { draftSettings.guard.link_window_min = Number($("guard-win").value) || 10; updateSavebar(); };
-  $("guard-transfer").oninput = () => { draftSettings.guard.transfer_cooldown_hours = Number($("guard-transfer").value) || 6; updateSavebar(); };
+  $("guard-rate").oninput = () => { if (!draftSettings) return; draftSettings.guard.msg_rate = Number($("guard-rate").value) || 1.5; updateSavebar(); };
+  $("guard-burst").oninput = () => { if (!draftSettings) return; draftSettings.guard.msg_burst = Math.trunc(Number($("guard-burst").value)) || 6; updateSavebar(); };
+  $("guard-links").oninput = () => { if (!draftSettings) return; draftSettings.guard.link_max_attempts = Math.trunc(Number($("guard-links").value)) || 5; updateSavebar(); };
+  $("guard-win").oninput = () => { if (!draftSettings) return; draftSettings.guard.link_window_min = Math.trunc(Number($("guard-win").value)) || 10; updateSavebar(); };
+  $("guard-transfer").oninput = () => { if (!draftSettings) return; draftSettings.guard.transfer_cooldown_hours = Math.trunc(Number($("guard-transfer").value)) || 6; updateSavebar(); };
 
   // SDK & Webhook Integration controls (button onclick + Enter — Mikan iframe sandbox omits allow-forms)
   async function saveSDK() {
+    if (sdkSaving) return;
     const base = $("sdk-base").value.trim();
     const key = $("sdk-key").value.trim();
     if (!base || !key) {
       $("sdk-result").textContent = "Укажите HTTPS-адрес API (до /api/v1) и API-ключ (mk_…).";
       return;
     }
+    sdkSaving = true;
     $("sdk-save").disabled = true;
     $("sdk-result").textContent = "Проверяю подключение…";
     try {
@@ -394,16 +453,19 @@
         $("sdk-result").textContent = failText(r);
       }
     } finally {
+      sdkSaving = false;
       $("sdk-save").disabled = false;
     }
   }
 
   async function saveHook() {
+    if (hookSaving) return;
     const secret = $("hook-secret").value.trim();
     if (!secret) {
       $("hook-result").textContent = "Введите секрет вебхука (whsec_…).";
       return;
     }
+    hookSaving = true;
     $("hook-save").disabled = true;
     $("hook-result").textContent = "Сохраняю…";
     try {
@@ -417,6 +479,7 @@
         $("hook-result").textContent = failText(r);
       }
     } finally {
+      hookSaving = false;
       $("hook-save").disabled = false;
     }
   }
@@ -433,36 +496,62 @@
   // Diagnostics controls
   $("diag-refresh").onclick = loadDiagnostics;
   $("dlq-clear").onclick = () => ask($("dlq-clear"), "Удалить все события из очереди сбоев?", async () => {
-    const r = await rpc("POST", "/dlq/clear", {}, 15000);
-    if (r.status === 200) renderDiagnostics(r.body);
-    else showError(failText(r));
+    if (clearingDLQ) return;
+    clearingDLQ = true;
+    $("dlq-clear").disabled = true;
+    try {
+      const r = await rpc("POST", "/dlq/clear", {}, 15000);
+      if (r.status === 200 && r.body && typeof r.body === "object") renderDiagnostics(r.body);
+      else showError(failText(r));
+    } finally {
+      clearingDLQ = false;
+      $("dlq-clear").disabled = false;
+    }
   }, "Очистить");
 
   // Backup Export / Import
   let lastExport = "";
   $("export-btn").onclick = async () => {
-    const r = await rpc("GET", "/export", undefined, 20000);
-    if (r.status !== 200) { showError(failText(r)); return; }
-    lastExport = JSON.stringify(r.body, null, 2);
-    $("export-text").value = lastExport;
-    $("export-text").hidden = false;
-    $("export-download").hidden = false;
-    $("export-copy").hidden = false;
+    if (exporting) return;
+    exporting = true;
+    $("export-btn").disabled = true;
+    try {
+      const r = await rpc("GET", "/export", undefined, 20000);
+      if (r.status !== 200 || !r.body || typeof r.body !== "object") { showError(failText(r)); return; }
+      lastExport = JSON.stringify(r.body, null, 2);
+      $("export-text").value = lastExport;
+      $("export-text").hidden = false;
+      $("export-download").hidden = false;
+      $("export-copy").hidden = false;
+    } finally {
+      exporting = false;
+      $("export-btn").disabled = false;
+    }
   };
   $("export-download").onclick = () => {
     const blob = new Blob([lastExport], { type: "application/json" });
-    const a = el("a", { href: URL.createObjectURL(blob), download: "mikan-tg-bot-settings.json" });
+    const url = URL.createObjectURL(blob);
+    const a = el("a", { href: url, download: "mikan-tg-bot-settings.json", style: "display:none" });
+    document.body.append(a);
     a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
   };
   $("export-copy").onclick = () => copyText(lastExport, $("export-text"), "JSON скопирован");
   $("import-file").onchange = async (ev) => {
     const f = ev.target.files?.[0];
     if (!f) return;
     $("import-file-name").textContent = f.name;
-    $("import-text").value = await f.text();
+    try {
+      $("import-text").value = await f.text();
+    } catch (e) {
+      $("import-state").textContent = "Не удалось прочитать файл: " + (e?.message || e);
+    } finally {
+      ev.target.value = "";
+    }
   };
   $("import-btn").onclick = async () => {
+    if ($("import-btn").disabled) return;
     let parsed;
     try { parsed = JSON.parse($("import-text").value); } catch (e) {
       $("import-state").textContent = "Некорректный JSON: " + e.message;
@@ -470,14 +559,18 @@
     }
     $("import-btn").disabled = true;
     $("import-state").textContent = "Загружаю…";
-    const r = await rpc("POST", "/import", parsed, 20000);
-    $("import-btn").disabled = false;
-    if (r.status === 200) {
-      $("import-state").textContent = "✅ Настройки загружены и сохранены.";
-      $("import-text").value = "";
-      applyStatus(r.body, true);
-    } else {
-      $("import-state").textContent = failText(r);
+    try {
+      const r = await rpc("POST", "/import", parsed, 20000);
+      if (r.status === 200 && r.body && typeof r.body === "object") {
+        $("import-state").textContent = "✅ Настройки загружены и сохранены.";
+        $("import-text").value = "";
+        statusEpoch++;
+        applyStatus(r.body, true);
+      } else {
+        $("import-state").textContent = failText(r);
+      }
+    } finally {
+      $("import-btn").disabled = false;
     }
   };
 

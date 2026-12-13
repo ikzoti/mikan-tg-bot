@@ -85,6 +85,7 @@ window.MenuTab = (() => {
 
   let view = null;
   let saved = null;
+  let savedHash = "";
   let draft = null;
   let settingsDraft = null;
   let selectedKind = "custom"; // "custom" | "system"
@@ -94,6 +95,7 @@ window.MenuTab = (() => {
   let sim = { status: "", subs: "", tariff: "", sample: true };
   let onChange = () => {};
   let onOpenLook = () => {};
+  const MAX_SCREENS = 60;
 
   function comparable(m) {
     return JSON.stringify({
@@ -114,8 +116,13 @@ window.MenuTab = (() => {
     });
   }
 
+  function setSaved(m) {
+    saved = clone(m);
+    savedHash = comparable(saved);
+  }
+
   function dirty() {
-    return !!(saved && draft && comparable(saved) !== comparable(draft));
+    return !!(saved && draft && savedHash !== comparable(draft));
   }
 
   function getDraft() { return draft; }
@@ -306,6 +313,7 @@ window.MenuTab = (() => {
       .split("\n")
       .filter((line) => {
         for (const m of line.matchAll(/\{([a-z0-9_]+)\}/g)) {
+          if (m[1] === "mark") continue;
           if (Object.prototype.hasOwnProperty.call(vars, m[1]) && !String(vars[m[1]] || "").trim()) {
             return false;
           }
@@ -318,11 +326,14 @@ window.MenuTab = (() => {
   }
 
   function fillPlainVars(tpl, vars) {
-    return applyLineDrop(tpl, vars).replace(/\{([a-z0-9_]+)\}/g, (m, k) => (vars[k] != null ? vars[k] : m));
+    return applyLineDrop(tpl, vars).replace(/\{([a-z0-9_]+)\}/g, (m, k) => (
+      Object.prototype.hasOwnProperty.call(vars, k) && vars[k] != null ? vars[k] : m
+    ));
   }
 
   function sysButton(key, label, extra = {}) {
-    const ic = (settingsDraft && settingsDraft.look && settingsDraft.look.icons && settingsDraft.look.icons[key]) || {};
+    const lookOn = !!(settingsDraft && settingsDraft.look && settingsDraft.look.on);
+    const ic = (lookOn && settingsDraft.look.icons && settingsDraft.look.icons[key]) || {};
     return { label, icon: ic.id || "", style: ic.style || "", ...extra };
   }
 
@@ -621,8 +632,7 @@ window.MenuTab = (() => {
 
     const extraRows = [];
     if (shown.back && !isRoot) {
-      const lastPrev = previewHistory[previewHistory.length - 1];
-      extraRows.push([{ label: "⬅️ Назад", do: "screen", to: (lastPrev && lastPrev.kind === "custom" ? lastPrev.id : draft.main) || "" }]);
+      extraRows.push([{ label: "⬅️ Назад", do: "preview_back" }]);
     }
 
     const previewMany = sim.subs === "many" || (sim.subs === "" && editVariant === "many");
@@ -650,6 +660,19 @@ window.MenuTab = (() => {
         }
       } : null,
       onSystemAction: sc ? (action, dryRun) => {
+        if (action === "preview_back") {
+          const canBack = previewHistory.length > 0 || screens.some((x) => x.id === draft.main && x.id !== sc.id);
+          if (dryRun) return canBack;
+          if (previewHistory.length) {
+            popPreviewHistory();
+          } else if (draft.main && screens.some((x) => x.id === draft.main)) {
+            selectedKind = "custom";
+            selectedId = draft.main;
+            renderSidebar();
+            renderEditor();
+          }
+          return true;
+        }
         let targetSys = ACTION_TO_SYS[action];
         if (targetSys === "subs" && settingsDraft && settingsDraft.subs_in_sub) targetSys = "sub";
         if (!targetSys) return false;
@@ -906,7 +929,6 @@ window.MenuTab = (() => {
         sc.text = val;
       }
       drawPreview();
-      renderSidebar();
       onChange();
     };
     const syncCustomMedia = () => {
@@ -932,6 +954,10 @@ window.MenuTab = (() => {
         if (draft.main === sc.id) draft.main = screens[0]?.id || "";
         if (draft.expired === sc.id) draft.expired = "";
         if (draft.welcome === sc.id) draft.welcome = "";
+        if (!screens.length) {
+          draft.on = false;
+          $("menu-on").checked = false;
+        }
         selectedId = screens[0]?.id || "";
         editVariant = "one";
         renderRoots();
@@ -982,6 +1008,7 @@ window.MenuTab = (() => {
   }
 
   function openSystemScreen(key = "sub") {
+    if (!draft) return;
     selectedKind = "system";
     selectedId = SYS_SCREENS.some((x) => x.key === key) ? key : "sub";
     previewHistory = [];
@@ -992,12 +1019,18 @@ window.MenuTab = (() => {
   function init(cb, openLookCb) {
     onChange = cb;
     if (openLookCb) onOpenLook = openLookCb;
-    $("menu-on").onchange = () => { draft.on = $("menu-on").checked; onChange(); };
-    $("menu-main").onchange = () => { draft.main = $("menu-main").value; renderSidebar(); renderEditor(); onChange(); };
-    $("menu-expired").onchange = () => { draft.expired = $("menu-expired").value; renderSidebar(); renderEditor(); onChange(); };
-    $("menu-welcome").onchange = () => { draft.welcome = $("menu-welcome").value; renderSidebar(); renderEditor(); onChange(); };
+    $("menu-on").onchange = () => { if (!draft) return; draft.on = $("menu-on").checked; onChange(); };
+    $("menu-main").onchange = () => { if (!draft) return; draft.main = $("menu-main").value; renderSidebar(); renderEditor(); onChange(); };
+    $("menu-expired").onchange = () => { if (!draft) return; draft.expired = $("menu-expired").value; renderSidebar(); renderEditor(); onChange(); };
+    $("menu-welcome").onchange = () => { if (!draft) return; draft.welcome = $("menu-welcome").value; renderSidebar(); renderEditor(); onChange(); };
 
     const addScreen = () => {
+      if (!draft) return;
+      draft.screens = draft.screens || [];
+      if (draft.screens.length >= MAX_SCREENS) {
+        K.showError(`Достигнут лимит разделов (${MAX_SCREENS}).`);
+        return;
+      }
       const id = newID();
       draft.screens.push({ id, name: "Новый раздел", text: "", rows: [], back: true });
       if (!draft.main) draft.main = id;
@@ -1012,6 +1045,7 @@ window.MenuTab = (() => {
     $("menu-empty-add").onclick = addScreen;
 
     const loadStarter = () => {
+      if (!draft || !view || !view.starter_menu) return;
       const apply = () => {
         draft = clone(view.starter_menu);
         selectedKind = "custom";
@@ -1051,15 +1085,16 @@ window.MenuTab = (() => {
       welcome: raw.welcome || "",
       screens: Array.isArray(raw.screens) ? raw.screens : [],
     };
-    const serverChanged = !saved || comparable(incoming) !== comparable(saved);
+    const incomingHash = comparable(incoming);
+    const serverChanged = !saved || incomingHash !== savedHash;
     if (force || !saved || (serverChanged && !dirty())) {
-      saved = clone(incoming);
+      setSaved(incoming);
       draft = clone(incoming);
       renderRoots();
       renderSidebar();
       renderEditor();
     } else {
-      saved = clone(incoming);
+      setSaved(incoming);
     }
   }
 

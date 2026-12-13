@@ -29,11 +29,11 @@ func (b *Bot) packageOffers(ctx context.Context, userID int64) []billing.Package
 }
 
 // trafficShop draws the screens of buying traffic for subscription u.
-func (b *Bot) trafficShop(ctx context.Context, w *words, chat int64, u db.User, cmd, arg, notice string) (string, *tgate.Keyboard) {
+func (b *Bot) trafficShop(ctx context.Context, lang string, w *words, chat int64, u db.User, cmd, arg, notice string) (string, *tgate.Keyboard) {
 	switch cmd {
 	case "xk":
 		id, _ := strconv.ParseInt(arg, 10, 64)
-		return b.trafficPackage(ctx, w, u.ID, id)
+		return b.trafficPackage(ctx, lang, w, u.ID, id)
 	case "xp":
 		id, _, _ := strings.Cut(arg, ":")
 		return b.trafficInvoice(ctx, w, chat, u.ID, arg, []tgate.Button{{Text: w.back, CallbackData: "xk:" + id}})
@@ -42,7 +42,6 @@ func (b *Bot) trafficShop(ctx context.Context, w *words, chat int64, u db.User, 
 	if notice != "" {
 		lines = append([]string{html.EscapeString(notice), ""}, lines...)
 	}
-	lang := b.lang(ctx)
 	rows := [][]tgate.Button{}
 	offers := b.packageOffers(ctx, u.ID)
 	for _, o := range offers {
@@ -54,15 +53,18 @@ func (b *Bot) trafficShop(ctx context.Context, w *words, chat int64, u db.User, 
 		lines = append(lines, html.EscapeString(w.payUnavailable))
 	}
 	// plus: the admin's templates of this screen.
-	if text, ok := b.trafficText(ctx, w, u, offers, notice); ok {
+	if text, ok := b.trafficText(ctx, lang, w, u, offers, notice); ok {
 		return text, &tgate.Keyboard{InlineKeyboard: append(rows, []tgate.Button{{Text: w.back, CallbackData: "s"}})}
 	}
 	return strings.Join(lines, "\n"), &tgate.Keyboard{InlineKeyboard: append(rows, []tgate.Button{{Text: w.back, CallbackData: "s"}})}
 }
 
 // trafficPackage: one package and a button per way to pay.
-func (b *Bot) trafficPackage(ctx context.Context, w *words, userID, id int64) (string, *tgate.Keyboard) {
+func (b *Bot) trafficPackage(ctx context.Context, lang string, w *words, userID, id int64) (string, *tgate.Keyboard) {
 	back := []tgate.Button{{Text: w.back, CallbackData: "x"}}
+	if id <= 0 {
+		return html.EscapeString(w.packageGone), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
+	}
 	shop := b.d.Backend.Shop()
 	offers, av, err := shop.PackageOffers(ctx, userID)
 	if err != nil {
@@ -72,7 +74,7 @@ func (b *Bot) trafficPackage(ctx context.Context, w *words, userID, id int64) (s
 		if o.Package.ID != id {
 			continue
 		}
-		text := "<b>" + html.EscapeString(o.Package.Name) + "</b>\n" + html.EscapeString(billing.DescribePackage(o.Package, o.Pool, b.lang(ctx))) + "\n\n" + w.payHow
+		text := "<b>" + html.EscapeString(o.Package.Name) + "</b>\n" + html.EscapeString(billing.DescribePackage(o.Package, o.Pool, lang)) + "\n\n" + html.EscapeString(w.payHow)
 		return text, &tgate.Keyboard{InlineKeyboard: append(w.payButtons("xp:"+strconv.FormatInt(id, 10)+":", o.Stars, o.Rub, av, b.addonName(ctx)), back)}
 	}
 	return html.EscapeString(w.packageGone), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
@@ -118,14 +120,13 @@ func (w *words) payButtons(data string, stars, rub int64, av billing.Available, 
 	return rows
 }
 
-// trafficInvoice opens the invoice for a package; like shopInvoice it runs off the update
-// loop.
+// trafficInvoice opens the invoice for a package.
 func (b *Bot) trafficInvoice(ctx context.Context, w *words, chat, userID int64, arg string, back []tgate.Button) (string, *tgate.Keyboard) {
 	idStr, code, _ := strings.Cut(arg, ":")
-	id, _ := strconv.ParseInt(idStr, 10, 64)
+	id, err := strconv.ParseInt(idStr, 10, 64)
 	provider, ok := providerOf(code)
 	shop := b.d.Backend.Shop()
-	if !ok {
+	if err != nil || id <= 0 || !ok {
 		return html.EscapeString(w.payUnavailable), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
 	p, err := shop.PackageInvoice(ctx, billing.PackageRequest{TgID: chat, UserID: userID, PackageID: id, Provider: provider})
@@ -136,7 +137,14 @@ func (b *Bot) trafficInvoice(ctx context.Context, w *words, chat, userID int64, 
 		}
 		return html.EscapeString(msg), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
-	text := fmt.Sprintf(w.invoice, html.EscapeString(p.TariffName), html.EscapeString(w.price(p.Amount, p.Currency)), w.payPackage)
+	if p.PayUrl == "" && p.Provider == billing.Balance {
+		return balancePaidText(w, p.Amount, p.Currency, w.payPackage),
+			&tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "s"}}}}
+	}
+	if !tgate.SafeURL(p.PayUrl) {
+		return html.EscapeString(w.payUnavailable), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
+	}
+	text := fmt.Sprintf(html.EscapeString(w.invoice), html.EscapeString(p.TariffName), html.EscapeString(w.price(p.Amount, p.Currency)), html.EscapeString(w.payPackage))
 	return text, &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: fmt.Sprintf(w.payButton, w.price(p.Amount, p.Currency)), URL: p.PayUrl}}, back}}
 }
 

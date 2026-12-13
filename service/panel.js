@@ -5,8 +5,17 @@ const CACHE_TTL_MS = 15000;
 const ENTITY_TTL_MS = 2000;
 const MAX_ENTITY_CACHE = 256;
 
-const integer = (value) => ({ Int64: value ?? 0, Valid: value != null });
-const unix = (value) => (value ? Math.floor(Date.parse(value) / 1000) : null);
+const integer = (value) => {
+  const valid = typeof value === "number" && Number.isFinite(value);
+  return { Int64: valid ? Math.trunc(value) : 0, Valid: valid };
+};
+const unix = (value) => {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+};
+const num = (value) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+const arr = (value) => (Array.isArray(value) ? value : []);
 
 function user(row) {
   return {
@@ -20,10 +29,10 @@ function user(row) {
     TrafficLimit: integer(row.traffic_limit),
     DeviceLimit: integer(row.device_limit),
     DeviceMode: row.device_mode,
-    UsedUp: row.used_up,
-    UsedDown: row.used_down,
-    TotalUp: row.total_up,
-    TotalDown: row.total_down,
+    UsedUp: num(row.used_up),
+    UsedDown: num(row.used_down),
+    TotalUp: num(row.total_up),
+    TotalDown: num(row.total_down),
     BillingDay: integer(row.billing_day),
     ResetStrategy: row.reset_strategy,
     Source: row.source,
@@ -65,7 +74,9 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
     try {
       return await value;
     } catch (error) {
-      cache.delete(path);
+      if (cache.get(path)?.value === value) {
+        cache.delete(path);
+      }
       throw error;
     }
   }
@@ -90,12 +101,15 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
     try {
       return await value;
     } catch (error) {
-      entityCache.delete(key);
+      if (entityCache.get(key)?.value === value) {
+        entityCache.delete(key);
+      }
       throw error;
     }
   }
 
-  const one = (id) => cachedEntity(`u:${id}`, () => get("/users/{id}", { path: { id } }));
+  const fetchOne = (id) => get("/users/{id}", { path: { id } });
+  const one = (id) => cachedEntity(`u:${id}`, () => fetchOne(id));
   const devices = (id) => cachedEntity(`d:${id}`, () => get("/users/{id}/bound-devices", { path: { id } }));
   const pools = (id) => cachedEntity(`p:${id}`, () => get("/users/{id}/pools", { path: { id } }));
   const plans = () => cached("/tariffs");
@@ -106,7 +120,7 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
       name: u.name,
       state: u.state,
       tariff_id: u.tariff_id,
-      tariff_name: tariffs.find((t) => t.id === u.tariff_id)?.name ?? "",
+      tariff_name: arr(tariffs).find((t) => t.id === u.tariff_id)?.name ?? "",
       expires_at: u.expires_at,
       tg_id: u.telegram?.id ?? null,
     };
@@ -115,13 +129,15 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
   return {
     async list(offset, limit) {
       const page = await get("/users", { query: { offset, limit } });
+      const items = arr(page?.items);
       const tariffs = await plans();
       const users = [];
-      for (let i = 0; i < page.items.length; i += 6) {
+      for (let i = 0; i < items.length; i += 6) {
         const batch = await Promise.all(
-          page.items.slice(i, i + 6).map(async (item) => {
+          items.slice(i, i + 6).map(async (item) => {
             try {
-              return subscription(await one(item.id), tariffs);
+              // Bypass entityCache during full background scans so active users' cached cards aren't evicted.
+              return subscription(await fetchOne(item.id), tariffs);
             } catch (err) {
               if (err.status !== 404) throw err;
               return null;
@@ -130,14 +146,15 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
         );
         users.push(...batch.filter(Boolean));
       }
-      const next = offset + page.items.length;
+      const next = offset + items.length;
+      const total = num(page?.total);
       return {
         users,
-        next: page.items.length && next < page.total ? next : null,
+        next: items.length && next < total ? next : null,
       };
     },
     async tariffNames() {
-      return (await plans()).map((tariff) => tariff.name);
+      return arr(await plans()).map((tariff) => tariff.name);
     },
     async subscription(id) {
       return subscription(await one(id), await plans());
@@ -146,25 +163,30 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
       const [id] = args;
       switch (method) {
         case "Config":
-          return (await cached("/telegram")).config;
+          return (await cached("/telegram"))?.config;
         case "MiniAppURL":
-          return (await cached("/telegram")).mini_app_url || "";
+          return (await cached("/telegram"))?.mini_app_url || "";
         case "Brand":
-          return (await cached("/settings")).brand || "";
+          return (await cached("/settings"))?.brand || "";
         case "SupportURL":
-          return (await cached("/settings")).support_url || "";
+          return (await cached("/settings"))?.support_url || "";
         case "DeviceBinding":
-          return !!(await cached("/settings")).device_binding;
+          return !!(await cached("/settings"))?.device_binding;
         case "User":
           return user(await one(id));
-        case "SubURL":
-          return (await one(id.ID)).sub_url || "";
+        case "SubURL": {
+          const uid = id && typeof id === "object" ? id.ID : id;
+          if (!Number.isInteger(uid) || uid <= 0) {
+            throw Object.assign(new Error("invalid user id"), { status: 400 });
+          }
+          return (await one(uid)).sub_url || "";
+        }
         case "GrantsLeft":
-          return (await one(id)).traffic_extra || 0;
+          return num((await one(id)).traffic_extra);
         case "DeviceCount":
-          return (await one(id)).bound_devices || 0;
+          return num((await one(id)).bound_devices);
         case "Devices":
-          return (await devices(id)).map((d) => ({
+          return arr(await devices(id)).map((d) => ({
             ID: d.id,
             UserID: id,
             Name: d.name,
@@ -179,20 +201,20 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
           }));
         case "DeviceTraffic":
           return Object.fromEntries(
-            (await devices(id)).map((d) => [d.id, d.traffic_up + d.traffic_down]),
+            arr(await devices(id)).map((d) => [d.id, num(d.traffic_up) + num(d.traffic_down)]),
           );
         case "Pools":
-          return (await pools(id))
-            .filter((p) => p.traffic_limit != null)
+          return arr(await pools(id))
+            .filter((p) => p && p.traffic_limit != null)
             .map((p) => ({
               Name: p.name,
-              Used: p.used_up + p.used_down,
-              Limit: p.traffic_limit,
-              Extra: p.extra,
-              Exhausted: p.exhausted,
+              Used: num(p.used_up) + num(p.used_down),
+              Limit: num(p.traffic_limit),
+              Extra: num(p.extra),
+              Exhausted: !!p.exhausted,
             }));
         case "Tariff": {
-          const t = (await plans()).find((t) => t.id === id);
+          const t = arr(await plans()).find((t) => t.id === id);
           if (!t) {
             throw Object.assign(new Error("unknown tariff"), { status: 404 });
           }

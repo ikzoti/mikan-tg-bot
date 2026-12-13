@@ -2,6 +2,7 @@ package tgbot
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"mikanbot/internal/billing"
@@ -69,16 +70,41 @@ func (r *Remote) Context(ctx context.Context, tgID int64) (Account, error) {
 	// SDK cards for display, and verify ownership before exposing a subscription link.
 	linked := a.Links
 	a.Links = nil
-	for _, ref := range linked {
-		u, err := r.User(ctx, ref.ID)
-		if gone(err) {
-			continue
-		}
-		if err != nil {
+	if len(linked) == 1 {
+		u, err := r.User(ctx, linked[0].ID)
+		if err == nil && u.SDKOwner == tgID {
+			a.Links = []db.User{u}
+		} else if err != nil && !gone(err) {
 			return Account{}, err
 		}
-		if u.SDKOwner == tgID {
-			a.Links = append(a.Links, u)
+		return a, nil
+	}
+	if len(linked) > 1 {
+		type res struct {
+			u   db.User
+			err error
+		}
+		out := make([]res, len(linked))
+		var wg sync.WaitGroup
+		for i, ref := range linked {
+			wg.Add(1)
+			go func(idx int, id int64) {
+				defer wg.Done()
+				u, err := r.User(ctx, id)
+				out[idx] = res{u: u, err: err}
+			}(i, ref.ID)
+		}
+		wg.Wait()
+		for _, item := range out {
+			if gone(item.err) {
+				continue
+			}
+			if item.err != nil {
+				return Account{}, item.err
+			}
+			if item.u.SDKOwner == tgID {
+				a.Links = append(a.Links, item.u)
+			}
 		}
 	}
 	return a, nil
@@ -113,6 +139,11 @@ func (r *Remote) UserOfAddress(ctx context.Context, urlPath string) (int64, bool
 		return 0, false
 	}
 	return id, ok
+}
+
+// Invalidate evicts cached SDK cards for userID (0 clears all).
+func (r *Remote) Invalidate(ctx context.Context, userID int64) {
+	r.invalidateSDK(ctx, userID)
 }
 
 func (r *Remote) invalidateSDK(ctx context.Context, userID int64) {
@@ -295,6 +326,9 @@ func (s remoteShop) DeviceOfferFor(ctx context.Context, userID int64) (billing.D
 func (s remoteShop) DeviceInvoice(ctx context.Context, req billing.DeviceRequest) (db.Payment, error) {
 	var p db.Payment
 	err := s.r.call(ctx, "Shop.DeviceInvoice", []any{req}, &p)
+	if err == nil && req.UserID > 0 {
+		s.r.invalidateSDK(ctx, req.UserID)
+	}
 	return p, err
 }
 
@@ -324,6 +358,9 @@ func (s remoteShop) TrialAllowed(ctx context.Context, tgID int64) bool {
 func (s remoteShop) Trial(ctx context.Context, tgID int64) (db.User, error) {
 	var u db.User
 	err := s.r.call(ctx, "Shop.Trial", []any{tgID}, &u)
+	if err == nil && u.ID > 0 {
+		s.r.invalidateSDK(ctx, u.ID)
+	}
 	return u, err
 }
 
@@ -359,5 +396,8 @@ func (s remoteShop) FreeOffer(ctx context.Context, tgID int64) (billing.FreeOffe
 func (s remoteShop) FreePlan(ctx context.Context, tgID int64) (db.User, error) {
 	var u db.User
 	err := s.r.call(ctx, "Shop.FreePlan", []any{tgID}, &u)
+	if err == nil && u.ID > 0 {
+		s.r.invalidateSDK(ctx, u.ID)
+	}
 	return u, err
 }

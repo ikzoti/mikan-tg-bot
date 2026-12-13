@@ -156,13 +156,20 @@ func (s *Settings) Normalize() {
 	if s.Look.Emoji == nil {
 		s.Look.Emoji = map[string]string{}
 	}
-	for e, id := range s.Look.Emoji {
-		e2, id2 := strings.TrimSpace(e), strings.TrimSpace(id)
-		delete(s.Look.Emoji, e)
+	cleanEmoji := make(map[string]string, len(s.Look.Emoji))
+	keys := make([]string, 0, len(s.Look.Emoji))
+	for e := range s.Look.Emoji {
+		keys = append(keys, e)
+	}
+	slices.Sort(keys)
+	for _, e := range keys {
+		id2 := strings.TrimSpace(s.Look.Emoji[e])
+		e2 := strings.TrimSuffix(strings.TrimSpace(e), "\uFE0F")
 		if e2 != "" && id2 != "" {
-			s.Look.Emoji[e2] = id2
+			cleanEmoji[e2] = id2
 		}
 	}
+	s.Look.Emoji = cleanEmoji
 	lib := make([]EmojiItem, 0, len(s.Look.Library))
 	seenLib := map[string]bool{}
 	for _, it := range s.Look.Library {
