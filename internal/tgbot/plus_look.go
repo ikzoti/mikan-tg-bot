@@ -245,7 +245,7 @@ var codeKeys = map[string]string{
 	"m": "home", "s": "sub", "d": "devices", "c": "connect", "qr": "qr", "r": "renew", "w": "subs",
 	"b": "buy", "tr": "trial", "fp": "free", "x": "traffic", "xu": "traffic", "xk": "package",
 	"rl": "newlink", "rm": "remove", "rd": "confirm", "rn": "confirm", "du": "confirm", "ta": "confirm",
-	"tx": "cancel", "dc": "device", "u": "subitem", "gc": "check",
+	"tx": "cancel", "dc": "device", "u": "subitem", "su": "subitem", "gc": "check",
 	"py": "pay", "pn": "pay", "tp": "pay", "xp": "pay",
 }
 

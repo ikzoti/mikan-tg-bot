@@ -109,6 +109,9 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			lines = []string{text}
 		}
 		rows := [][]tgate.Button{}
+		if b.subsInSub() && len(list) > 1 {
+			rows = append(rows, subSwitchRows(list, u.ID, "su:", 2)...)
+		}
 		if offers := b.packageOffers(ctx, u.ID); len(offers) > 0 {
 			rows = append(rows, []tgate.Button{{Text: w.buyTraffic, CallbackData: "x"}})
 		}
@@ -182,14 +185,7 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			}
 		}
 	case "w":
-		rows := [][]tgate.Button{}
-		for _, s := range list {
-			mark := ""
-			if s.ID == u.ID {
-				mark = "✓ "
-			}
-			rows = append(rows, []tgate.Button{{Text: mark + s.Name, CallbackData: "u:" + strconv.FormatInt(s.ID, 10)}})
-		}
+		rows := subSwitchRows(list, u.ID, "u:", 1)
 		text := html.EscapeString(w.switchTitle)
 		if t, ok := b.subsScreenText(ctx, w, chat, list, u, now); ok {
 			text = t
@@ -276,7 +272,7 @@ func (b *Bot) menu(ctx context.Context, cfg Config, w *words, chat int64, subs i
 	if u := b.miniAppURL(ctx, cfg); u != "" && cfg.PromoButton {
 		rows = append(rows, []tgate.Button{{Text: w.promo, WebApp: &tgate.WebApp{URL: u + "#promocodes"}}})
 	}
-	if subs > 1 {
+	if subs > 1 && !b.subsInSub() {
 		rows = append(rows, []tgate.Button{{Text: fmt.Sprintf("%s (%d)", w.subscriptions, subs), CallbackData: "w"}})
 	}
 	return &tgate.Keyboard{InlineKeyboard: rows}
@@ -434,13 +430,16 @@ func (b *Bot) act(ctx context.Context, chat int64, data string) (screen, notice 
 		return "d", ""
 	case "rn":
 		return b.reissueAct(ctx, chat, id)
-	case "u", "xu":
+	case "u", "xu", "su":
 		list, _, _ := b.subs(ctx, chat)
 		for _, s := range list {
 			if s.ID == id {
 				_ = b.d.Backend.SetCurrent(ctx, chat, id)
-				if cmd == "xu" {
+				switch cmd {
+				case "xu":
 					return "x", ""
+				case "su":
+					return "s", ""
 				}
 			}
 		}
@@ -462,6 +461,29 @@ func (b *Bot) act(ctx context.Context, chat int64, data string) (screen, notice 
 		return "m", ""
 	}
 	return data, ""
+}
+
+func subSwitchRows(list []db.User, currentID int64, prefix string, perRow int) [][]tgate.Button {
+	if perRow < 1 {
+		perRow = 1
+	}
+	rows := make([][]tgate.Button, 0, (len(list)+perRow-1)/perRow)
+	var row []tgate.Button
+	for _, s := range list {
+		label := s.Name
+		if s.ID == currentID {
+			label += " ✓"
+		}
+		row = append(row, tgate.Button{Text: label, CallbackData: prefix + strconv.FormatInt(s.ID, 10)})
+		if len(row) >= perRow {
+			rows = append(rows, row)
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 func (b *Bot) when(w *words, t time.Time) string {

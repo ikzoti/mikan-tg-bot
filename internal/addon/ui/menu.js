@@ -197,6 +197,8 @@ window.MenuTab = (() => {
       const badges = [];
       if (hasText) badges.push(el("span", { class: "badge accent", text: "Свой текст" }));
       if (hasMedia) badges.push(el("span", { class: "badge good", text: "Медиа" }));
+      if (sys.key === "sub" && settingsDraft && settingsDraft.subs_in_sub) badges.push(el("span", { class: "badge good", text: "+ Подписки" }));
+      if (sys.key === "subs" && settingsDraft && settingsDraft.subs_in_sub) badges.push(el("span", { class: "badge", text: "В «Подписке»" }));
 
       box.append(el("button", {
         type: "button",
@@ -333,15 +335,19 @@ window.MenuTab = (() => {
     const backRow = [sysButton("back", texts.back || "Назад", { do: "menu" })];
 
     if (sys.key === "sub") {
-      rows = [
+      rows = [];
+      if (settingsDraft && settingsDraft.subs_in_sub) {
+        rows.push([sysButton("subitem", "Основная ✓"), sysButton("subitem", "Запасная")]);
+      }
+      rows.push(
         [sysButton("traffic", texts.buyTraffic || "Докупить трафик", { do: "traffic" })],
         [sysButton("newlink", "Новая ссылка", { do: "newlink" })],
         [sysButton("remove", texts.removeSub || "Убрать из бота", { do: "remove" })],
         backRow,
-      ];
+      );
     } else if (sys.key === "subs") {
       const sampleSubs = [
-        { n: "1", name: "Основная", state: texts.stateActive || "✅ Всё работает", term: "до 12 янв 2027 · осталось 30 дней", until: "12 янв 2027", days: "30 дней", traffic: "12,4 ГБ, безлимит", mark: "✓ " },
+        { n: "1", name: "Основная", state: texts.stateActive || "✅ Всё работает", term: "до 12 янв 2027 · осталось 30 дней", until: "12 янв 2027", days: "30 дней", traffic: "12,4 ГБ, безлимит", mark: " ✓" },
         { n: "2", name: "Запасная", state: texts.stateExpired || "⛔️ Подписка закончилась", term: "до 1 дек 2026 · осталось 0 дней", until: "1 дек 2026", days: "0 дней", traffic: "4,1 ГБ, безлимит", mark: "" },
       ];
       const sep = rawItem.includes("\n") ? "\n\n" : "\n";
@@ -354,7 +360,7 @@ window.MenuTab = (() => {
         list: sampleSubs.map((s) => fillPlainVars(rawItem, s)).join(sep),
       };
       rows = [
-        [sysButton("subitem", "✓ Основная")],
+        [sysButton("subitem", "Основная ✓")],
         [sysButton("subitem", "Запасная")],
         backRow,
       ];
@@ -689,6 +695,20 @@ window.MenuTab = (() => {
         itemMeta.hint ? el("small", { class: "muted", text: itemMeta.hint }) : null);
     }
 
+    let mergeBlock = null;
+    if (sys.key === "sub") {
+      const mergeCb = el("input", { type: "checkbox" });
+      mergeCb.checked = !!settingsDraft.subs_in_sub;
+      mergeCb.onchange = () => {
+        settingsDraft.subs_in_sub = mergeCb.checked;
+        drawMeta();
+        onChange();
+      };
+      mergeBlock = el("div", { class: "subcard stack" },
+        el("label", { class: "switch" }, mergeCb, el("span", { text: "Объединить с «Мои подписки» (переключение подписок прямо здесь)" })),
+        el("small", { class: "muted", text: "Если у пользователя несколько подписок, кнопки переключения появятся прямо в этом экране, а отдельная кнопка «Мои подписки (N)» в главном меню скроется." }));
+    }
+
     drawMeta();
 
     wrap.append(el("div", { class: "card" },
@@ -698,6 +718,7 @@ window.MenuTab = (() => {
           el("span", { class: "badge", text: "системный экран" })),
         el("div", { class: "row wrap" }, baseBtn, resetBtn)),
       el("div", { class: "stack gap-top" },
+        mergeBlock,
         el("div", { class: "field" },
           el("div", { class: "row between" }, el("label", { text: "Текст экрана (пусто — стандартный Mikan)" }), counter),
           markdownToolbar(ta, parseVarKeys(mainMeta.vars), () => setMainText(ta.value)),

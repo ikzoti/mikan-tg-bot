@@ -454,4 +454,16 @@ func TestSubsScreenTemplateAndCheckmarkPreserved(t *testing.T) {
 	if page.media == nil || page.media.Source != "https://cdn.example/subs.png" {
 		t.Fatalf("expected subs screen media attached, got %+v", page.media)
 	}
+
+	// Checkmark must be on the right side of the selected subscription button.
+	rows := subSwitchRows(list, 1, "su:", 2)
+	if len(rows) != 1 || len(rows[0]) != 2 {
+		t.Fatalf("expected 1 row of 2 buttons, got %+v", rows)
+	}
+	if rows[0][0].Text != "admin ✓" || rows[0][0].CallbackData != "su:1" {
+		t.Fatalf("selected button = %+v, want Text='admin ✓' CallbackData='su:1'", rows[0][0])
+	}
+	if rows[0][1].Text != "тестик" || rows[0][1].CallbackData != "su:2" {
+		t.Fatalf("other button = %+v, want Text='тестик' CallbackData='su:2'", rows[0][1])
+	}
 }

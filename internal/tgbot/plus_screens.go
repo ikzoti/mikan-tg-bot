@@ -53,8 +53,8 @@ var screenTemplates = []screenTpl{
 		"{title} — заголовок («Какую подписку показать?»), {count} — количество подписок, {current} — название текущей, {list} — список подписок по шаблону строки ниже.",
 		"**{title}**\n\n{list}"},
 	{tplSubItem, "«Мои подписки»: как выглядит одна подписка", "{n} {name} {state} {term} {until} {days} {traffic} {mark}",
-		"{mark} — «✓ » у текущей активной подписки в боте (пусто у остальных).",
-		"{n}. {mark}**{name}** — {state} · {term}"},
+		"{mark} — « ✓» справа у текущей активной подписки в боте (пусто у остальных).",
+		"{n}. **{name}**{mark} — {state} · {term}"},
 	{tplShopList, "«Продлить» и «Купить подписку» — меню покупки", "{title} {tariffs} {brand}",
 		"{title} — заголовок («Выберите тариф» или «Продление подписки…», меняется в «Покупка»), {tariffs} — тарифы, каждый по шаблону строки ниже.",
 		"**{title}**\n\n{tariffs}"},
@@ -95,6 +95,12 @@ func (b *Bot) tpl(key string) string {
 		return ""
 	}
 	return b.x.set.Get().Texts[key]
+}
+
+// subsInSub reports whether subscription switcher buttons should be embedded directly inside
+// the Subscription screen ("s") instead of showing a separate "My subscriptions" button.
+func (b *Bot) subsInSub() bool {
+	return b.x != nil && b.x.set.Get().SubsInSub
 }
 
 // screenMedia returns the optional media attachment configured for a system screen key.
@@ -230,7 +236,7 @@ func (b *Bot) subsScreenText(ctx context.Context, w *words, chat int64, list []d
 		}
 		mark := ""
 		if s.ID == cur.ID {
-			mark = "✓ "
+			mark = " ✓"
 		}
 		items = append(items, fillTemplate(item, map[string]string{
 			"n": strconv.Itoa(i + 1), "name": s.Name, "state": stateText,

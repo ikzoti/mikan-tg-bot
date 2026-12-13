@@ -34,6 +34,7 @@ type Settings struct {
 	Guard       guard.Config      `json:"guard"`
 	Texts       map[string]string `json:"texts"`
 	ScreenMedia map[string]Media  `json:"screen_media,omitempty"`
+	SubsInSub   bool              `json:"subs_in_sub,omitempty"`
 	TestChat    int64             `json:"test_chat,omitempty"`
 	Saved       int64             `json:"saved"`
 }

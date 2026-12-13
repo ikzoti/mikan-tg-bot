@@ -37,6 +37,7 @@
       },
       texts: s.texts || {},
       screen_media: screenMedia,
+      subs_in_sub: !!s.subs_in_sub,
       test_chat: Number(s.test_chat) || 0,
     };
   }

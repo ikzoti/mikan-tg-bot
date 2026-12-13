@@ -113,7 +113,7 @@ func (b *Bot) drawTree(ctx context.Context, cfg Config, w *words, chat int64, m 
 	}
 	rows := b.actionRows(ctx, cfg, w, chat, sc.Rows, sc.ID, false, "", s)
 	root := sc.ID == m.Main || sc.ID == m.Welcome || sc.ID == m.Expired
-	if (sc.ID == m.Main || sc.ID == m.Expired) && s.ok && s.count() > 1 && !hasDoing(sc.Rows, "subs") {
+	if (sc.ID == m.Main || sc.ID == m.Expired) && s.ok && s.count() > 1 && !hasDoing(sc.Rows, "subs") && !b.subsInSub() {
 		rows = append(rows, []tgate.Button{{Text: subsLabel(w, s.count()), CallbackData: "w"}})
 	}
 	if sc.Back && !root {
