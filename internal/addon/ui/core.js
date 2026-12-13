@@ -572,13 +572,52 @@ window.K = (() => {
     return el("div", {}, bubble, kb.childElementCount ? kb : null);
   }
 
-  // Reusable Message Editor (used by Notifications, Broadcasts, and Hooks)
-  function messageEditor(m, changed, varKeys) {
+  // Update permanent sticky right column ("Как увидит подписчик")
+  function setLivePreview({ subtitle, tip, text, rows, media, sim, simControls, onNavigate, onBack, extraRows }) {
+    const stage = $("live-preview-stage");
+    if (!stage) return;
+    $("live-preview-sub").textContent = subtitle || "С примером данных";
+    const backBtn = $("live-preview-back");
+    if (onBack) {
+      backBtn.hidden = false;
+      backBtn.onclick = onBack;
+    } else {
+      backBtn.hidden = true;
+      backBtn.onclick = null;
+    }
+    const simBox = $("live-preview-sim");
+    if (simControls) {
+      simBox.replaceChildren(...(Array.isArray(simControls) ? simControls : [simControls]));
+      simBox.hidden = false;
+    } else {
+      simBox.replaceChildren();
+      simBox.hidden = true;
+    }
+    stage.replaceChildren(tgPreview({ text, rows, media, sim, onNavigate, extraRows }));
+    const tipNode = $("live-preview-tip");
+    if (tipNode) {
+      tipNode.textContent = tip || "";
+      tipNode.hidden = !tip;
+    }
+  }
+
+  // Reusable Message Editor (full-width in center column; live-updates the sticky right preview)
+  function messageEditor(m, changed, varKeys, previewTitle = "Сообщение") {
     m.rows = m.rows || [];
     const ta = el("textarea", { rows: "5", spellcheck: "false", placeholder: "Введите текст сообщения…" });
     ta.value = m.text || "";
     const counter = el("small", { class: "muted" });
-    const pv = el("div", { class: "tg-frame" });
+
+    const syncRightPreview = () => {
+      setLivePreview({
+        subtitle: previewTitle + " · с примером данных",
+        tip: "Предпросмотр обновляется в реальном времени по мере ввода.",
+        text: m.text,
+        rows: m.rows,
+        media: attachment(m),
+        sim: { status: "", tariff: "", sample: true },
+      });
+    };
 
     const redraw = () => {
       const med = attachment(m);
@@ -586,21 +625,20 @@ window.K = (() => {
       const len = (m.text || "").length;
       counter.textContent = len + " / " + max;
       counter.style.color = len > max ? "var(--bad)" : "";
-      pv.replaceChildren(
-        el("div", { class: "muted small", style: "margin-bottom:8px", text: "Предпросмотр в Telegram" }),
-        tgPreview({ text: m.text, rows: m.rows, media: med }),
-      );
+      syncRightPreview();
     };
 
     const edit = () => { redraw(); changed(); };
     ta.addEventListener("input", () => { m.text = ta.value; edit(); });
+    ta.addEventListener("focus", syncRightPreview);
 
     const testBtn = el("button", { type: "button", class: "btn small", text: "Отправить себе" });
+    const pvBtn = el("button", { type: "button", class: "btn small", text: "Показать в превью", onclick: syncRightPreview });
     const testStatus = el("small", { class: "muted" });
     testBtn.onclick = async () => {
       const chat = Number(appCtx.getTestChat());
       if (!chat) {
-        testStatus.textContent = "Укажите свой Telegram ID во вкладке «Настройки и диагностика».";
+        testStatus.textContent = "Укажите свой Telegram ID во вкладке «Подключение».";
         return;
       }
       testBtn.disabled = true;
@@ -611,18 +649,18 @@ window.K = (() => {
     };
 
     const keys = varKeys || ((appCtx.getView()?.vars) || []).map((v) => v.key);
-    redraw();
+    const med = attachment(m);
+    const max = med ? 1000 : 4000;
+    counter.textContent = (m.text || "").length + " / " + max;
 
-    return el("div", { class: "editor-split" },
-      el("div", { class: "stack" },
-        el("div", { class: "field" },
-          el("div", { class: "row between" }, el("label", { text: "Текст сообщения" }), counter),
-          markdownToolbar(ta, keys, () => { m.text = ta.value; edit(); }),
-          ta),
-        mediaEditor(m, edit),
-        el("div", { class: "field" }, el("label", { text: "Кнопки под сообщением" }), rowsEditor(m.rows, edit)),
-        el("div", { class: "row wrap" }, testBtn, testStatus)),
-      pv);
+    return el("div", { class: "stack" },
+      el("div", { class: "field" },
+        el("div", { class: "row between" }, el("label", { text: "Текст сообщения" }), counter),
+        markdownToolbar(ta, keys, () => { m.text = ta.value; edit(); }),
+        ta),
+      mediaEditor(m, edit),
+      el("div", { class: "field" }, el("label", { text: "Кнопки под сообщением" }), rowsEditor(m.rows, edit)),
+      el("div", { class: "row wrap" }, testBtn, pvBtn, testStatus));
   }
 
   function statsText(key) {
@@ -639,6 +677,6 @@ window.K = (() => {
     $, clone, newID, el, rpc, failText, ago, fmtTime, showError, toast, copyText, ask,
     STYLE_NAMES, MEDIA_NAMES, EMOJI_ID_RE,
     renderMarkdown, bindApp, tariffChips, emojiInput, markdownToolbar,
-    attachment, mediaEditor, rowsEditor, tgPreview, messageEditor, statsText,
+    attachment, mediaEditor, rowsEditor, tgPreview, setLivePreview, messageEditor, statsText,
   };
 })();

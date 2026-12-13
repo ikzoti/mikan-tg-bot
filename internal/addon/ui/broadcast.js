@@ -2,7 +2,7 @@
 "use strict";
 
 window.BroadcastTab = (() => {
-  const { $, el, rpc, failText, ago, fmtTime, ask, attachment, tariffChips, messageEditor, statsText } = K;
+  const { $, el, rpc, failText, ago, fmtTime, ask, attachment, tariffChips, messageEditor, setLivePreview, statsText } = K;
 
   let view = null;
   let bc = null;
@@ -220,6 +220,17 @@ window.BroadcastTab = (() => {
     };
   }
 
+  function syncPreview() {
+    setLivePreview({
+      subtitle: "Рассылка · с примером данных",
+      tip: "Предпросмотр сообщения рассылки.",
+      text: msg.text,
+      rows: msg.rows,
+      media: attachment(msg),
+      sim: { status: "", tariff: "", sample: true },
+    });
+  }
+
   function applyView(v) {
     view = v;
     if (v.chats) {
@@ -227,10 +238,10 @@ window.BroadcastTab = (() => {
     }
     if (!msgMounted) {
       msgMounted = true;
-      $("bc-msg").replaceChildren(messageEditor(msg, () => {}));
+      $("bc-msg").replaceChildren(messageEditor(msg, () => {}, null, "Рассылка"));
     }
     renderAll(isVisible());
   }
 
-  return { init, applyView, load };
+  return { init, applyView, load, syncPreview };
 })();

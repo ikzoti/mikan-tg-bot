@@ -99,7 +99,7 @@ window.NotifyTab = (() => {
           }
           if (cur.mode === "own") {
             const varKeys = (meta.vars || "").split(/\s+/).filter(Boolean).map((x) => x.replace(/[{}]/g, ""));
-            body.append(messageEditor(draft.builtin[meta.key].message, onChange, varKeys));
+            body.append(messageEditor(draft.builtin[meta.key].message, onChange, varKeys, meta.name));
           } else if (!cur.mode) {
             const defTxt = (view.builtin_defaults || {})[meta.key] || "";
             if (defTxt) body.append(el("div", { class: "field" }, el("label", { text: "Текущий стандартный текст" }), el("pre", { class: "code", style: "white-space:pre-wrap;padding:8px", text: defTxt })));
@@ -214,7 +214,7 @@ window.NotifyTab = (() => {
         }
 
         r.message = r.message || { text: "", rows: [] };
-        body.append(messageEditor(r.message, onChange));
+        body.append(messageEditor(r.message, onChange, null, r.name || "Автосообщение"));
         body.append(el("div", { class: "row" }, delBtn));
         card.append(body);
       }
@@ -273,7 +273,7 @@ window.NotifyTab = (() => {
         card.append(el("div", { class: "stack gap-top" },
           el("label", { class: "switch" }, onCb, el("span", { text: "Отправлять реакцию при событии " + typ })),
           el("div", { class: "field narrow-input" }, el("label", { text: "ID чата получателя (пусто = клиент из события)" }), chatIn),
-          messageEditor(cur.message, () => { ensureHook(); onChange(); }, meta.vars)));
+          messageEditor(cur.message, () => { ensureHook(); onChange(); }, meta.vars, meta.name)));
       }
       box.append(card);
     }

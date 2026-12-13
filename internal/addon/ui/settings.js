@@ -61,8 +61,15 @@
     for (const p of document.querySelectorAll(".tab-panel")) {
       p.hidden = p.dataset.panel !== name;
     }
-    if (name === "broadcast") BroadcastTab.load();
-    if (name === "settings") loadDiagnostics();
+    if (name === "broadcast") {
+      BroadcastTab.load();
+      BroadcastTab.syncPreview();
+    } else if (name === "settings") {
+      loadDiagnostics();
+      MenuTab.syncPreview();
+    } else if (name === "menu" || name === "look") {
+      MenuTab.syncPreview();
+    }
   }
 
   function renderHeader(v) {

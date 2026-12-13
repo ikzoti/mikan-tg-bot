@@ -2,7 +2,7 @@
 "use strict";
 
 window.MenuTab = (() => {
-  const { $, el, clone, newID, ask, attachment, mediaEditor, markdownToolbar, rowsEditor, tgPreview } = K;
+  const { $, el, clone, newID, ask, attachment, mediaEditor, markdownToolbar, rowsEditor, setLivePreview } = K;
 
   let view = null;
   let saved = null;
@@ -144,13 +144,75 @@ window.MenuTab = (() => {
     }
   }
 
+  function syncPreview() {
+    if (!draft) return;
+    const screens = draft.screens || [];
+    let sc = screens.find((s) => s.id === selectedId) || screens.find((s) => s.id === draft.main) || screens[0];
+    const fallbackStarter = !sc && view && view.starter_menu && view.starter_menu.screens ? view.starter_menu.screens[0] : null;
+    if (!sc && !fallbackStarter) {
+      setLivePreview({ subtitle: "С примером данных", text: "", rows: [], sim });
+      return;
+    }
+    const shown = sc || fallbackStarter;
+    const isRoot = shown.id === draft.main || shown.id === draft.expired || shown.id === draft.welcome;
+
+    const statusSel = el("select", { title: "Симулятор статуса подписчика" });
+    for (const [v, t] of [["", "Все кнопки"], ["none", "Без подписки"], ["active", "Активная"], ["expired", "Истёкшая"]]) {
+      statusSel.append(el("option", { value: v, text: t }));
+    }
+    statusSel.value = sim.status;
+    statusSel.onchange = () => { sim.status = statusSel.value; syncPreview(); };
+
+    const tariffSel = el("select", { title: "Симулятор тарифа" }, el("option", { value: "", text: "Любой тариф" }));
+    for (const t of (view && view.tariffs) || []) tariffSel.append(el("option", { value: t, text: t }));
+    tariffSel.value = sim.tariff;
+    tariffSel.onchange = () => { sim.tariff = tariffSel.value; syncPreview(); };
+
+    const sampleCb = el("input", { type: "checkbox" });
+    sampleCb.checked = sim.sample;
+    sampleCb.onchange = () => { sim.sample = sampleCb.checked; syncPreview(); };
+
+    const extraRows = [];
+    if (shown.back && !isRoot) {
+      extraRows.push([{ label: "⬅️ Назад", do: "screen", to: previewHistory[previewHistory.length - 1] || draft.main || "" }]);
+    }
+
+    setLivePreview({
+      subtitle: (sc ? (shown.name || shown.id) : "Стандартное меню Mikan") + " · с примером данных",
+      tip: sc ? "Нажимайте на кнопки разделов в превью, чтобы проверить переходы." : "Нажмите «Стандартное меню Mikan», чтобы отредактировать этот шаблон.",
+      text: shown.text,
+      rows: shown.rows,
+      media: attachment(shown),
+      sim,
+      simControls: [statusSel, tariffSel, el("label", { class: "switch small" }, sampleCb, el("span", { text: "Пример" }))],
+      extraRows,
+      onBack: previewHistory.length ? () => {
+        const prev = previewHistory.pop();
+        if (prev && screens.some((x) => x.id === prev)) {
+          selectedId = prev;
+          renderSidebar();
+          renderEditor();
+        }
+      } : null,
+      onNavigate: sc ? (targetId) => {
+        if (screens.some((x) => x.id === targetId)) {
+          previewHistory.push(sc.id);
+          selectedId = targetId;
+          renderSidebar();
+          renderEditor();
+        }
+      } : null,
+    });
+  }
+
   function renderEditor() {
     const wrap = $("screen-editor");
     wrap.replaceChildren();
     const screens = draft.screens || [];
     const idx = screens.findIndex((s) => s.id === selectedId);
     if (idx < 0) {
-      wrap.append(el("div", { class: "card" }, el("p", { class: "empty", text: "Выберите раздел слева или создайте новый." })));
+      wrap.append(el("div", { class: "card" }, el("p", { class: "empty", text: "Выберите раздел выше, нажмите «+ Раздел» или «Стандартное меню Mikan»." })));
+      syncPreview();
       return;
     }
     const sc = screens[idx];
@@ -166,75 +228,18 @@ window.MenuTab = (() => {
     ta.value = sc.text || "";
     const counter = el("small", { class: "muted" });
 
-    const pvFrame = el("div", { class: "tg-frame" });
-
     const drawPreview = () => {
       const med = attachment(sc);
       const max = med ? 1000 : 3500;
       const len = (sc.text || "").length;
       counter.textContent = len + " / " + max;
       counter.style.color = len > max ? "var(--bad)" : "";
-
-      const statusSel = el("select", { title: "Симулятор статуса подписчика" });
-      for (const [v, t] of [["", "Все кнопки"], ["none", "Новый (без подписки)"], ["active", "Активная подписка"], ["expired", "Истёкшая подписка"]]) {
-        statusSel.append(el("option", { value: v, text: t }));
-      }
-      statusSel.value = sim.status;
-      statusSel.onchange = () => { sim.status = statusSel.value; drawPreview(); };
-
-      const tariffSel = el("select", { title: "Симулятор тарифа" }, el("option", { value: "", text: "Любой тариф" }));
-      for (const t of (view && view.tariffs) || []) tariffSel.append(el("option", { value: t, text: t }));
-      tariffSel.value = sim.tariff;
-      tariffSel.onchange = () => { sim.tariff = tariffSel.value; drawPreview(); };
-
-      const sampleCb = el("input", { type: "checkbox" });
-      sampleCb.checked = sim.sample;
-      sampleCb.onchange = () => { sim.sample = sampleCb.checked; drawPreview(); };
-
-      const extraRows = [];
-      if (sc.back && !isRoot) {
-        extraRows.push([{ label: "⬅️ Назад", do: "screen", to: previewHistory[previewHistory.length - 1] || draft.main || "" }]);
-      }
-
-      const headerBar = el("div", { class: "row between wrap", style: "margin-bottom:8px" },
-        el("b", { class: "small", text: "Интерактивный предпросмотр" }),
-        previewHistory.length ? el("button", {
-          type: "button", class: "btn tiny", text: "← Вернуться",
-          onclick: () => {
-            const prev = previewHistory.pop();
-            if (prev && screens.some((x) => x.id === prev)) {
-              selectedId = prev;
-              renderSidebar();
-              renderEditor();
-            }
-          },
-        }) : null);
-
-      pvFrame.replaceChildren(
-        headerBar,
-        el("div", { class: "tg-sim" }, statusSel, tariffSel, el("label", { class: "switch small" }, sampleCb, el("span", { text: "Подставить пример" }))),
-        tgPreview({
-          text: sc.text,
-          rows: sc.rows,
-          media: med,
-          sim,
-          extraRows,
-          onNavigate: (targetId) => {
-            if (screens.some((x) => x.id === targetId)) {
-              previewHistory.push(sc.id);
-              selectedId = targetId;
-              renderSidebar();
-              renderEditor();
-            }
-          },
-        }),
-        el("p", { class: "muted small gap-top-sm", text: "Совет: нажимайте на кнопки разделов прямо в превью, чтобы проверить навигацию." }),
-      );
+      syncPreview();
     };
 
     const titleEl = el("h3", { text: sc.name || sc.id });
     const edited = () => { drawPreview(); renderSidebar(); renderRoots(); onChange(); };
-    nameIn.oninput = () => { sc.name = nameIn.value; titleEl.textContent = sc.name || sc.id; renderSidebar(); renderRoots(); onChange(); };
+    nameIn.oninput = () => { sc.name = nameIn.value; titleEl.textContent = sc.name || sc.id; renderSidebar(); renderRoots(); syncPreview(); onChange(); };
     backCb.onchange = () => { sc.back = backCb.checked; edited(); };
     ta.oninput = () => { sc.text = ta.value; drawPreview(); onChange(); };
 
@@ -260,17 +265,15 @@ window.MenuTab = (() => {
       el("div", { class: "row between wrap" },
         el("div", { class: "row" }, titleEl, el("code", { text: "id: " + sc.id })),
         delBtn),
-      el("div", { class: "editor-split gap-top" },
-        el("div", { class: "stack" },
-          el("div", { class: "field" }, el("label", { text: "Название раздела" }), nameIn),
-          el("label", { class: "switch" }, backCb, el("span", { text: isRoot ? "Кнопка «Назад» не показывается на корневом экране" : "Показывать кнопку «Назад» внизу раздела" })),
-          el("div", { class: "field" },
-            el("div", { class: "row between" }, el("label", { text: "Текст раздела" }), counter),
-            markdownToolbar(ta, varKeys, () => { sc.text = ta.value; drawPreview(); onChange(); }),
-            ta),
-          mediaEditor(sc, edited),
-          el("div", { class: "field" }, el("label", { text: "Кнопки раздела" }), rowsEditor(sc.rows, edited))),
-        pvFrame)));
+      el("div", { class: "stack gap-top" },
+        el("div", { class: "field narrow-input" }, el("label", { text: "Название раздела" }), nameIn),
+        el("label", { class: "switch" }, backCb, el("span", { text: isRoot ? "Кнопка «Назад» не показывается на корневом экране" : "Показывать кнопку «Назад» внизу раздела" })),
+        el("div", { class: "field" },
+          el("div", { class: "row between" }, el("label", { text: "Текст раздела" }), counter),
+          markdownToolbar(ta, varKeys, () => { sc.text = ta.value; drawPreview(); onChange(); }),
+          ta),
+        mediaEditor(sc, edited),
+        el("div", { class: "field" }, el("label", { text: "Кнопки раздела" }), rowsEditor(sc.rows, edited)))));
   }
 
   function init(cb) {
@@ -339,5 +342,5 @@ window.MenuTab = (() => {
     renderEditor();
   }
 
-  return { init, applyView, dirty, getDraft, revert };
+  return { init, applyView, dirty, getDraft, revert, syncPreview };
 })();
