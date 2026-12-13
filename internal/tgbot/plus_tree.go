@@ -218,12 +218,12 @@ func (b *Bot) drawTree(ctx context.Context, cfg Config, w *words, chat int64, m 
 	case text == "" && media == nil:
 		text = "{brand}"
 	}
-	if strings.Contains(text, "{pools}") {
-		var pl []string
+	if hasPoolVar(text) {
+		var pl []Pool
 		if s.ok {
-			pl = b.poolLines(ctx, w, s.u.ID)
+			pl = b.poolsOf(ctx, s.u.ID)
 		}
-		text = expandPoolLines(text, pl, vars)
+		text = expandPoolLines(text, pl, w, vars)
 	}
 	out := render(text, vars)
 	if notice != "" {

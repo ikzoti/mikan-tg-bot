@@ -102,16 +102,16 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		vars := getVars()
 		many := len(list) > 1
 		vars["subs_count"] = strconv.Itoa(len(list))
-		pools := b.poolLines(ctx, w, u.ID)
+		rawPools := b.poolsOf(ctx, u.ID)
 		newLink, linkLine := b.reissueRow(ctx, w, u)
 		var lines []string
-		if text, ok := b.subScreenTextWithPools(ctx, w, u.ID, vars, linkLine, many, pools); ok {
+		if text, ok := b.subScreenTextWithPools(ctx, w, u.ID, vars, linkLine, many, rawPools); ok {
 			lines = []string{text}
 		} else {
 			lines = []string{"<b>" + html.EscapeString(fmt.Sprintf(w.subTitle, u.Name)) + "</b>", html.EscapeString(vars["state"]), "",
 				"📅 " + html.EscapeString(vars["term"]), "📦 " + html.EscapeString(vars["traffic"])}
-			for _, p := range pools {
-				lines = append(lines, "📦 "+html.EscapeString(p))
+			for _, p := range rawPools {
+				lines = append(lines, "📦 "+html.EscapeString(formatPoolLine(w, p)))
 			}
 			if r := vars["reset"]; r != "" {
 				lines = append(lines, html.EscapeString(fmt.Sprintf(w.resets, r)))
@@ -656,18 +656,31 @@ func (b *Bot) subURL(ctx context.Context, u db.User) string {
 	return b.d.Backend.SubURL(ctx, u)
 }
 
-func (b *Bot) poolLines(ctx context.Context, w *words, userID int64) []string {
+func (b *Bot) poolsOf(ctx context.Context, userID int64) []Pool {
 	pools, err := b.d.Backend.Pools(ctx, userID, b.d.Now())
 	if err != nil {
 		return nil
 	}
-	var out []string
+	return pools
+}
+
+func formatPoolTraffic(w *words, p Pool) string {
+	line := fmt.Sprintf(w.trafficOf, w.bytes(p.Used), w.withPackages(p.Limit, p.Extra))
+	if p.Exhausted {
+		line += " — " + w.poolOut
+	}
+	return line
+}
+
+func formatPoolLine(w *words, p Pool) string {
+	return p.Name + ": " + formatPoolTraffic(w, p)
+}
+
+func (b *Bot) poolLines(ctx context.Context, w *words, userID int64) []string {
+	pools := b.poolsOf(ctx, userID)
+	out := make([]string, 0, len(pools))
 	for _, p := range pools {
-		line := p.Name + ": " + fmt.Sprintf(w.trafficOf, w.bytes(p.Used), w.withPackages(p.Limit, p.Extra))
-		if p.Exhausted {
-			line += " — " + w.poolOut
-		}
-		out = append(out, line)
+		out = append(out, formatPoolLine(w, p))
 	}
 	return out
 }

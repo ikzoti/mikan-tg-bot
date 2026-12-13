@@ -1086,4 +1086,57 @@ func TestBuyDeviceFlexibleLookProviderIconsVisibilityAndCustomEmojiMarkdown(t *t
 	if rendered != want {
 		t.Fatalf("render tg://emoji = %q, want %q", rendered, want)
 	}
+
+	// 5. Granular pool variables ({pool_traffic}, {pool_name}, {pool_used}, {pool_limit}, {pool_left}).
+	const giB = int64(1 << 30)
+	poolBe := &stubBackend{
+		pools: []Pool{
+			{Name: "Белые списки 🚀", Used: 2 * giB, Limit: 5 * giB},
+		},
+	}
+	poolBot := New(Deps{Backend: poolBe, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	poolBot.Plus(set, log)
+	mPool := plus.Menu{
+		On:   true,
+		Main: "main",
+		Screens: []plus.Screen{{
+			ID:   "main",
+			Text: "├ 🔦 **Обход БС:** *{pool_traffic}*\n├ 📊 {pool_used} / {pool_limit} (осталось {pool_left})\n└ 💻 {devices}",
+		}},
+	}
+	p1, ok := poolBot.drawTree(context.Background(), Config{Lang: "ru"}, w, 100, &mPool, mPool.Screens[0], "", "", subsOf{list: []db.User{u}, u: u, ok: true})
+	if !ok {
+		t.Fatal("drawTree with pool_traffic returned false")
+	}
+	if strings.Contains(p1.text, "Белые списки") {
+		t.Fatalf("pool_traffic must not include group name: %q", p1.text)
+	}
+	if !strings.Contains(p1.text, "<i>2 ГБ из 5 ГБ</i>") || !strings.Contains(p1.text, "2 ГБ / 5 ГБ (осталось 3 ГБ)") {
+		t.Fatalf("unexpected granular pool rendering: %q", p1.text)
+	}
+
+	// Multiple pools repeat a combined {pool_name} + {pool_traffic} line cleanly and escape Markdown.
+	poolBe.pools = []Pool{
+		{Name: "БС *one*", Used: giB, Limit: 5 * giB},
+		{Name: "VIP", Used: 5 * giB, Limit: 5 * giB, Exhausted: true},
+	}
+	mMulti := plus.Menu{
+		On:   true,
+		Main: "main",
+		Screens: []plus.Screen{{
+			ID:   "main",
+			Text: "├ 📦 **{pool_name}:** *{pool_traffic}*",
+		}},
+	}
+	p2, _ := poolBot.drawTree(context.Background(), Config{Lang: "ru"}, w, 100, &mMulti, mMulti.Screens[0], "", "", subsOf{list: []db.User{u}, u: u, ok: true})
+	if !strings.Contains(p2.text, "<b>БС *one*:</b> <i>1 ГБ из 5 ГБ</i>") || !strings.Contains(p2.text, "<b>VIP:</b> <i>5 ГБ из 5 ГБ — закончился до сброса</i>") {
+		t.Fatalf("unexpected multi-pool rendering: %q", p2.text)
+	}
+
+	// Zero pools drop lines containing {pool_traffic} cleanly.
+	poolBe.pools = nil
+	p0, _ := poolBot.drawTree(context.Background(), Config{Lang: "ru"}, w, 100, &mPool, mPool.Screens[0], "", "", subsOf{list: []db.User{u}, u: u, ok: true})
+	if strings.Contains(p0.text, "Обход БС") || strings.Contains(p0.text, "pool_") {
+		t.Fatalf("empty pool lines were not dropped: %q", p0.text)
+	}
 }

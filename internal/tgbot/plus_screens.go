@@ -48,10 +48,11 @@ const (
 const lineHint = "Пусто — как в mikan. Строка, где переменная оказалась пустой, не показывается; если строка списка в несколько строк, пункты списка разделяются пустой строкой. Разметка как в текстах панели: **жирный**, _курсив_, `код`."
 
 var screenTemplates = []screenTpl{
-	{tplSub, "«Подписка» — экран подписки", "{name} {state} {term} {until} {days} {traffic} {used} {limit} {left} {pools} {reset} {devices} {link} {brand} {subs_count}", "",
+	{tplSub, "«Подписка» — экран подписки", "{name} {state} {term} {until} {days} {traffic} {used} {limit} {left} {pools} {pool_name} {pool_traffic} {pool_used} {pool_limit} {pool_left} {reset} {devices} {link} {brand} {subs_count}",
+		"{pools} — «Группа: 1,2 ГБ из 5 ГБ», {pool_traffic} — только трафик группы без названия («1,2 ГБ из 5 ГБ»), {pool_name} — название группы, {pool_used}/{pool_limit}/{pool_left} — части лимита. Если у тарифа нет групп с отдельным лимитом, строка скрывается.",
 		"**Подписка «{name}»**\n{state}\n\n📅 {term}\n📦 {traffic}\n📦 {pools}\n🔄 Обновится: {reset}\n📱 Устройства: {devices}"},
-	{tplSubMany, "«Подписка» (2+ подписок)", "{name} {state} {term} {until} {days} {traffic} {used} {limit} {left} {pools} {reset} {devices} {link} {brand} {subs_count}",
-		"Показывается, когда у пользователя 2 и более подписок (пусто — используется основной текст экрана «Подписка»).",
+	{tplSubMany, "«Подписка» (2+ подписок)", "{name} {state} {term} {until} {days} {traffic} {used} {limit} {left} {pools} {pool_name} {pool_traffic} {pool_used} {pool_limit} {pool_left} {reset} {devices} {link} {brand} {subs_count}",
+		"Показывается, когда у пользователя 2 и более подписок (пусто — используется основной текст экрана «Подписка»). Поддерживает {pools}, {pool_traffic}, {pool_name}, {pool_used}, {pool_limit}, {pool_left}.",
 		"**Мои подписки ({subs_count}) · «{name}»**\n{state}\n\n📅 {term}\n📦 {traffic}\n📦 {pools}\n🔄 Обновится: {reset}\n📱 Устройства: {devices}"},
 	{tplSubs, "«Мои подписки» — переключение подписок", "{title} {count} {current} {list} {brand} {first_name}",
 		"{title} — заголовок («Какую подписку показать?»), {count} — количество подписок, {current} — название текущей, {list} — список подписок по шаблону строки ниже.",
@@ -286,42 +287,106 @@ func (b *Bot) subsScreenText(ctx context.Context, w *words, chat int64, list []d
 	return text, true
 }
 
-// expandPoolLines drops lines containing {pools} when pools is empty, and repeats a single-line
-// {pools} template per pool using numbered variable keys so pool names stay Markdown-escaped.
-func expandPoolLines(tpl string, pools []string, vars map[string]string) string {
-	if !strings.Contains(tpl, "{pools}") {
-		vars["pools"] = strings.Join(pools, "\n")
+var poolVarTokens = []string{"{pools}", "{pool_name}", "{pool_traffic}", "{pool_used}", "{pool_limit}", "{pool_left}"}
+
+func hasPoolVar(s string) bool {
+	for _, tok := range poolVarTokens {
+		if strings.Contains(s, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+type poolFields struct {
+	full, name, traffic, used, limit, left string
+}
+
+func buildPoolFields(w *words, p Pool) poolFields {
+	used := w.bytes(p.Used)
+	limit := w.withPackages(p.Limit, p.Extra)
+	leftBytes := max(int64(0), p.Limit+p.Extra-p.Used)
+	traffic := formatPoolTraffic(w, p)
+	return poolFields{
+		full:    p.Name + ": " + traffic,
+		name:    p.Name,
+		traffic: traffic,
+		used:    used,
+		limit:   limit,
+		left:    w.bytes(leftBytes),
+	}
+}
+
+// expandPoolLines drops lines containing any pool variable ({pools}, {pool_name}, {pool_traffic},
+// {pool_used}, {pool_limit}, {pool_left}) when pools is empty, and repeats each pool-bearing line
+// per pool using numbered variable keys so pool names stay Markdown-escaped.
+func expandPoolLines(tpl string, pools []Pool, w *words, vars map[string]string) string {
+	items := make([]poolFields, len(pools))
+	fullLines := make([]string, len(pools))
+	for i, p := range pools {
+		items[i] = buildPoolFields(w, p)
+		fullLines[i] = items[i].full
+	}
+	if !hasPoolVar(tpl) {
+		vars["pools"] = strings.Join(fullLines, "\n")
 		return tpl
 	}
 	lines := strings.Split(strings.ReplaceAll(tpl, "\r\n", "\n"), "\n")
-	if len(pools) == 0 {
+	if len(items) == 0 {
 		out := make([]string, 0, len(lines))
 		for _, line := range lines {
-			if strings.Contains(line, "{pools}") {
+			if hasPoolVar(line) {
 				continue
 			}
 			out = append(out, line)
 		}
-		vars["pools"] = ""
+		for _, k := range []string{"pools", "pool_name", "pool_traffic", "pool_used", "pool_limit", "pool_left"} {
+			vars[k] = ""
+		}
 		return strings.Trim(blankRe.ReplaceAllString(strings.Join(out, "\n"), "\n\n"), "\n")
 	}
-	if len(pools) == 1 {
-		vars["pools"] = pools[0]
+	if len(items) == 1 {
+		f := items[0]
+		vars["pools"] = f.full
+		vars["pool_name"] = f.name
+		vars["pool_traffic"] = f.traffic
+		vars["pool_used"] = f.used
+		vars["pool_limit"] = f.limit
+		vars["pool_left"] = f.left
 		return tpl
 	}
-	out := make([]string, 0, len(lines)+len(pools))
+	out := make([]string, 0, len(lines)+len(items))
 	for _, line := range lines {
-		if !strings.Contains(line, "{pools}") {
+		if !hasPoolVar(line) {
 			out = append(out, line)
 			continue
 		}
-		for i, p := range pools {
-			k := "pool_item_" + strconv.Itoa(i)
-			vars[k] = p
-			out = append(out, strings.ReplaceAll(line, "{pools}", "{"+k+"}"))
+		for i, f := range items {
+			sfx := strconv.Itoa(i)
+			kFull := "pool_item_" + sfx
+			kName := "pool_name_" + sfx
+			kTraf := "pool_traffic_" + sfx
+			kUsed := "pool_used_" + sfx
+			kLim := "pool_limit_" + sfx
+			kLeft := "pool_left_" + sfx
+			vars[kFull] = f.full
+			vars[kName] = f.name
+			vars[kTraf] = f.traffic
+			vars[kUsed] = f.used
+			vars[kLim] = f.limit
+			vars[kLeft] = f.left
+			rep := strings.NewReplacer(
+				"{pools}", "{"+kFull+"}",
+				"{pool_name}", "{"+kName+"}",
+				"{pool_traffic}", "{"+kTraf+"}",
+				"{pool_used}", "{"+kUsed+"}",
+				"{pool_limit}", "{"+kLim+"}",
+				"{pool_left}", "{"+kLeft+"}",
+			)
+			out = append(out, rep.Replace(line))
 		}
 	}
-	vars["pools"] = strings.Join(pools, "\n")
+	vars["pools"] = strings.Join(fullLines, "\n")
 	return strings.Join(out, "\n")
 }
 
@@ -332,7 +397,7 @@ func (b *Bot) subScreenText(ctx context.Context, w *words, userID int64, vars ma
 	return b.subScreenTextWithPools(ctx, w, userID, vars, linkLine, many, nil)
 }
 
-func (b *Bot) subScreenTextWithPools(ctx context.Context, w *words, userID int64, vars map[string]string, linkLine string, many bool, precomputedPools []string) (string, bool) {
+func (b *Bot) subScreenTextWithPools(ctx context.Context, w *words, userID int64, vars map[string]string, linkLine string, many bool, precomputedPools []Pool) (string, bool) {
 	tpl := ""
 	if many {
 		tpl = b.tpl(tplSubMany)
@@ -345,10 +410,10 @@ func (b *Bot) subScreenTextWithPools(ctx context.Context, w *words, userID int64
 	}
 	v := maps.Clone(vars)
 	pl := precomputedPools
-	if pl == nil && strings.Contains(tpl, "{pools}") {
-		pl = b.poolLines(ctx, w, userID)
+	if pl == nil && hasPoolVar(tpl) {
+		pl = b.poolsOf(ctx, userID)
 	}
-	tpl = expandPoolLines(tpl, pl, v)
+	tpl = expandPoolLines(tpl, pl, w, v)
 	text := fillTemplate(tpl, v, nil)
 	if linkLine != "" {
 		text += "\n" + linkLine

@@ -419,6 +419,11 @@ window.MenuTab = (() => {
       limit: "безлимит",
       left: "безлимит",
       pools: "Белые списки 🚀: 1,2 ГБ из 5 ГБ",
+      pool_name: "Белые списки 🚀",
+      pool_traffic: "1,2 ГБ из 5 ГБ",
+      pool_used: "1,2 ГБ",
+      pool_limit: "5 ГБ",
+      pool_left: "3,8 ГБ",
       reset: "1 фев",
       devices: "2 из 5",
       subs_count: isSubMany ? "3" : "1",
@@ -1157,7 +1162,7 @@ window.MenuTab = (() => {
         el("small", { class: "muted", text: isMany ? "Пустые поля берут текст и медиа из основного вида." : "Кнопки настраиваются ниже (можно фильтровать по 1 / 2+ подписок)." }));
     }
 
-    const varKeys = ["first_name", "brand", "name", "state", "term", "until", "days", "traffic", "pools", "devices", "subs_count", "link", "tg_id"];
+    const varKeys = ["first_name", "brand", "name", "state", "term", "until", "days", "traffic", "pools", "pool_name", "pool_traffic", "pool_used", "pool_limit", "pool_left", "devices", "subs_count", "link", "tg_id"];
     drawPreview();
 
     wrap.append(el("div", { class: "card" },
