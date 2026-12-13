@@ -199,7 +199,18 @@ func (b *Bot) actionRows(ctx context.Context, cfg Config, w *words, chat int64, 
 }
 
 func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64, a plus.Action, cur string, fresh bool, tag string, s subsOf) (tgate.Button, bool) {
-	btn := tgate.Button{Text: a.Label, Icon: a.Icon, Style: a.Style}
+	label := a.Label
+	if s.ok && s.count() > 1 && a.LabelMany != "" {
+		label = a.LabelMany
+	}
+	if strings.Contains(label, "{subs_count}") {
+		cnt := ""
+		if s.ok {
+			cnt = strconv.Itoa(s.count())
+		}
+		label = strings.ReplaceAll(label, "{subs_count}", cnt)
+	}
+	btn := tgate.Button{Text: label, Icon: a.Icon, Style: a.Style}
 	if a.Status != "" && a.Status != s.status(b.d.Now()) || len(a.Tariffs) > 0 && !slices.Contains(a.Tariffs, s.tariff) {
 		return btn, false
 	}

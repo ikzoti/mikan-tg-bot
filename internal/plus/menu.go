@@ -39,15 +39,16 @@ type Screen struct {
 
 // Action is one inline button on a menu screen, notification, or broadcast.
 type Action struct {
-	Status  string   `json:"status,omitempty"`
-	Subs    string   `json:"subs,omitempty"` // "", "one" (1 sub), "many" (2+ subs)
-	Tariffs []string `json:"tariffs,omitempty"`
-	Label   string   `json:"label"`
-	Do      string   `json:"do"`
-	To      string   `json:"to,omitempty"`
-	URL     string   `json:"url,omitempty"`
-	Icon    string   `json:"icon,omitempty"`
-	Style   string   `json:"style,omitempty"`
+	Status    string   `json:"status,omitempty"`
+	Subs      string   `json:"subs,omitempty"` // "", "one" (1 sub), "many" (2+ subs)
+	Tariffs   []string `json:"tariffs,omitempty"`
+	Label     string   `json:"label"`
+	LabelMany string   `json:"label_many,omitempty"` // optional alternate label when subscriber has 2+ subscriptions
+	Do        string   `json:"do"`
+	To        string   `json:"to,omitempty"`
+	URL       string   `json:"url,omitempty"`
+	Icon      string   `json:"icon,omitempty"`
+	Style     string   `json:"style,omitempty"`
 }
 
 // Doing describes an action a button can perform.
@@ -163,6 +164,7 @@ func normRows(rows [][]Action) [][]Action {
 		var row []Action
 		for _, a := range r {
 			a.Label = strings.TrimSpace(a.Label)
+			a.LabelMany = strings.TrimSpace(a.LabelMany)
 			a.Do = strings.TrimSpace(a.Do)
 			a.To = strings.TrimSpace(a.To)
 			a.URL = strings.TrimSpace(a.URL)
@@ -263,6 +265,8 @@ func (a Action) valid(f string, screens map[string]bool, where string) error {
 	switch {
 	case a.Label == "" || utf8.RuneCountInString(a.Label) > MaxLabel:
 		return &FieldError{f + ".label", fmt.Sprintf("%s: надпись кнопки — от 1 до %d символов", where, MaxLabel)}
+	case utf8.RuneCountInString(a.LabelMany) > MaxLabel:
+		return &FieldError{f + ".label_many", fmt.Sprintf("%s: надпись кнопки (2+ подписок) — до %d символов", where, MaxLabel)}
 	case !Does(a.Do):
 		return &FieldError{f + ".do", fmt.Sprintf("%s: неизвестное действие кнопки «%s»", where, a.Label)}
 	case a.Do == "screen" && a.To == "":

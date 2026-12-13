@@ -446,6 +446,7 @@ window.K = (() => {
         const cards = el("div", { class: "btn-row-cards" });
         row.forEach((b, bi) => {
           const label = el("input", { type: "text", class: "btn-label-input", maxlength: "40", placeholder: "Надпись кнопки", value: b.label || "" });
+          const labelMany = el("input", { type: "text", maxlength: "40", placeholder: "При 2+ подписок (напр. Мои подписки)", title: "Отдельная надпись кнопки, если у пользователя 2+ подписок (поддерживает {subs_count})", value: b.label_many || "" });
           const what = el("select", { title: "Действие кнопки" });
           for (const d of doings) what.append(el("option", { value: d.key, text: d.name }));
           what.value = b.do || "menu";
@@ -482,13 +483,27 @@ window.K = (() => {
             const parts = [];
             if (b.status) parts.push(STATUS_LABELS[b.status] || b.status);
             if (b.subs) parts.push(SUBS_LABELS[b.subs] || b.subs);
+            if (b.label_many && b.do !== "sub") parts.push("2+: " + b.label_many);
             if (b.tariffs && b.tariffs.length) parts.push(b.tariffs.join(", "));
             condSummary.textContent = parts.length ? "Условия: " + parts.join(" · ") : "Условия показа";
             condWrap.classList.toggle("has-cond", parts.length > 0);
           };
 
+          const condInner = el("div", { class: "stack gap-top-sm" });
+          const labelManySlot = el("div", {});
+          const placeLabelMany = () => {
+            const inline = b.do === "sub";
+            labelManySlot.hidden = !inline;
+            if (inline && labelMany.parentNode !== labelManySlot) {
+              labelManySlot.append(labelMany);
+            } else if (!inline && labelMany.parentNode !== condInner) {
+              condInner.prepend(labelMany);
+            }
+          };
+
           const sync = (notify = true) => {
             b.label = label.value;
+            if (labelMany.value.trim()) b.label_many = labelMany.value.trim(); else delete b.label_many;
             b.do = what.value;
             if (status.value) b.status = status.value; else delete b.status;
             if (subsCond.value) b.subs = subsCond.value; else delete b.subs;
@@ -498,6 +513,7 @@ window.K = (() => {
             if (b.do === "url" && url.value.trim()) b.url = url.value.trim(); else delete b.url;
             to.hidden = b.do !== "screen";
             url.hidden = b.do !== "url";
+            placeLabelMany();
             label.classList.toggle("invalid", !b.label.trim());
             to.classList.toggle("invalid", b.do === "screen" && !b.to);
             url.classList.toggle("invalid", b.do === "url" && b.url !== "{link}" && !/^(https|tg):\/\/\S+$/.test(b.url || ""));
@@ -510,16 +526,18 @@ window.K = (() => {
             changed();
           }, "Иконка (ID)");
 
-          condWrap.append(el("div", { class: "stack gap-top-sm" },
+          condInner.append(
             status,
             subsCond,
             tariffChips(b.tariffs || [], tariffs, (sel) => {
               if (sel.length) b.tariffs = sel; else delete b.tariffs;
               updateCondLabel();
               changed();
-            })));
+            }));
+          condWrap.append(condInner);
 
           label.oninput = () => sync();
+          labelMany.oninput = () => sync();
           url.oninput = () => sync();
           what.onchange = () => sync();
           to.onchange = () => sync();
@@ -539,6 +557,7 @@ window.K = (() => {
 
           cards.append(el("div", { class: "btn-card" },
             el("div", { class: "row" }, label, moveLeft, delBtn),
+            labelManySlot,
             what, to, url,
             el("div", { class: "row" }, swatch, style),
             iconField,
@@ -619,12 +638,15 @@ window.K = (() => {
         const navScreen = Boolean(onNavigate && b.do === "screen" && b.to);
         const navSys = Boolean(!navScreen && onSystemAction && b.do && onSystemAction(b.do, true));
         const clickable = navScreen || navSys;
+        const rawBtnLabel = (sim && sim.subs === "many" && b.label_many) ? b.label_many : b.label;
+        const subCountSample = sim && sim.status === "none" ? "" : (sim && sim.subs === "many" ? "3" : "1");
+        const resolvedBtnLabel = String(rawBtnLabel || "").replace(/\{subs_count\}/g, subCountSample);
         const btn = el("button", {
           type: "button",
           class: "tg-btn " + (b.style || "") + (clickable ? " clickable" : ""),
           title: navScreen ? "Нажмите, чтобы перейти в раздел «" + b.to + "»" : navSys ? "Нажмите, чтобы открыть системный экран" : (b.do || ""),
           onclick: navScreen ? () => onNavigate(b.to) : navSys ? () => onSystemAction(b.do, false) : null,
-        }, b.icon ? el("span", { class: "tg-icon-dot", text: iconChar(b.icon) }) : null, displayLabel(b.label, Boolean(b.icon)));
+        }, b.icon ? el("span", { class: "tg-icon-dot", text: iconChar(b.icon) }) : null, displayLabel(resolvedBtnLabel, Boolean(b.icon)));
         line.append(btn);
       }
       if (line.childElementCount) kb.append(line);

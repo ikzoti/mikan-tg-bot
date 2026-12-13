@@ -616,6 +616,28 @@ func TestSingleVsMultiSubscriptionScreensAndButtons(t *testing.T) {
 		t.Fatalf("unexpected buttons for 2+ subs (subs_in_sub=true): %+v", pageManyMerged.kb)
 	}
 
+	// 4. Single button with LabelMany + {subs_count} changes label automatically without duplicating buttons.
+	mSingle := plus.Menu{
+		On:   true,
+		Main: "main",
+		Screens: []plus.Screen{{
+			ID:   "main",
+			Text: "Hi",
+			Rows: [][]plus.Action{{{Label: "Моя подписка", LabelMany: "Мои подписки ({subs_count})", Do: "sub"}}},
+		}},
+	}
+	if err := mSingle.Valid(); err != nil {
+		t.Fatalf("mSingle valid failed: %v", err)
+	}
+	p1, _ := bot.drawTree(context.Background(), cfg, w, 100, &mSingle, mSingle.Screens[0], "", "", subsOf{list: []db.User{u1}, u: u1, ok: true})
+	if p1.kb == nil || p1.kb.InlineKeyboard[0][0].Text != "Моя подписка" {
+		t.Fatalf("1 sub label = %+v, want 'Моя подписка'", p1.kb)
+	}
+	p2, _ := bot.drawTree(context.Background(), cfg, w, 100, &mSingle, mSingle.Screens[0], "", "", subsOf{list: []db.User{u1, u2}, u: u1, ok: true})
+	if p2.kb == nil || p2.kb.InlineKeyboard[0][0].Text != "Мои подписки (2)" {
+		t.Fatalf("2+ subs label = %+v, want 'Мои подписки (2)'", p2.kb)
+	}
+
 	varsOne := map[string]string{"name": "admin", "subs_count": "1"}
 	txt1, ok := bot.subScreenText(context.Background(), w, 1, varsOne, "", false)
 	if !ok || txt1 != "Один: admin" {
