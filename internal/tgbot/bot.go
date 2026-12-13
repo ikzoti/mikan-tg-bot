@@ -169,6 +169,18 @@ func (b *Bot) sendMenu(ctx context.Context, c *tgate.Client, chat int64, notice 
 
 func (b *Bot) replaceMenu(ctx context.Context, c *tgate.Client, chat int64, page menuPage) error {
 	sent, err := page.send(ctx, c, chat)
+	if err != nil && page.media != nil && tgate.IsMediaError(err) {
+		if b.x != nil {
+			b.x.onMediaRefused(page.media.Kind, err)
+		} else if b.d.Log != nil {
+			b.d.Log.Warn("telegram rejected screen media, sent text fallback", "kind", page.media.Kind, "err", err)
+		}
+		fallbackText := page.text
+		if strings.TrimSpace(fallbackText) == "" {
+			fallbackText = "—"
+		}
+		sent, err = c.Send(ctx, chat, fallbackText, page.kb, false)
+	}
 	if err != nil {
 		return err
 	}

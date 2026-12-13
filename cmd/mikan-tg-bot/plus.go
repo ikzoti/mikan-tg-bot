@@ -102,6 +102,8 @@ func (a *addon) plus(ac access, page pageConf, sock string) {
 		Set:             set,
 		Log:             a.log,
 		Refused:         a.bot.LastRefused,
+		MediaError:      a.bot.LastMediaError,
+		ClearMediaError: a.bot.ClearMediaError,
 		Texts:           tgbot.TextEntries,
 		Saved:           func(ctx context.Context) { _ = a.bot.Started(ctx) },
 		Menu:            ex.Menu,

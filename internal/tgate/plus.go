@@ -19,10 +19,43 @@ func (c *Client) Decorate(dress func(method string, body []byte) ([]byte, bool),
 	c.decorate, c.refused = dress, refused
 }
 
+// IsMediaError reports whether Telegram returned a 400 error caused by an invalid, unreachable,
+// or incompatible media attachment or caption (as opposed to custom emoji / button look).
+func IsMediaError(err error) bool {
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Code != 400 {
+		return false
+	}
+	d := strings.ToLower(ae.Description)
+	for _, s := range []string{
+		"wrong type of the web page content",
+		"failed to get http url content",
+		"wrong file identifier",
+		"wrong remote file identifier",
+		"wrong http url",
+		"invalid file http url",
+		"webpage_curl_failed",
+		"webpage_media_empty",
+		"media_caption_too_long",
+		"photo_invalid_dimensions",
+		"photo_ext_invalid",
+		"wrong file",
+		"file is too big",
+	} {
+		if strings.Contains(d, s) {
+			return true
+		}
+	}
+	return false
+}
+
 // Refused: Telegram turned the request down as bad (400), for a reason the look may have
-// caused. An edit to the same content, or of a message that is gone, is not one: sending the
-// plain body would only change what the chat already shows.
+// caused. An edit to the same content, a message that is gone, or a bad media attachment is
+// not one: resending without look would either break the chat or fail with the same error.
 func Refused(err error) bool {
+	if IsMediaError(err) {
+		return false
+	}
 	var ae *APIError
 	if !errors.As(err, &ae) || ae.Code != 400 {
 		return false

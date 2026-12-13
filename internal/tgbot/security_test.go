@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -465,5 +466,56 @@ func TestSubsScreenTemplateAndCheckmarkPreserved(t *testing.T) {
 	}
 	if rows[0][1].Text != "тестик" || rows[0][1].CallbackData != "su:2" {
 		t.Fatalf("other button = %+v, want Text='тестик' CallbackData='su:2'", rows[0][1])
+	}
+}
+
+func TestReplaceMenuFallsBackToTextOnTelegramMediaError(t *testing.T) {
+	var calls []string
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := strings.TrimPrefix(r.URL.Path, "/bottok/")
+		calls = append(calls, method)
+		w.Header().Set("Content-Type", "application/json")
+		if method == "sendPhoto" {
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: wrong type of the web page content"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":42,"chat":{"id":100,"type":"private"}}}`))
+	}))
+	defer tgSrv.Close()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient(tgSrv.URL, "tok", nil)
+	out := tgate.NewOutbox(client, tgate.DefaultLimits, time.Now, func(int64) {}, func(error) {})
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: &stubBackend{}, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	set := plus.NewStore(nil, log)
+	bot.Plus(set, log)
+
+	cfg := plus.Default()
+	cfg.Look.On = true
+	cfg.Look.Icons["subitem"] = plus.Icon{ID: "5397940134840676193"}
+	set.Use(cfg)
+
+	page := menuPage{
+		text:  "<b>Подписка «admin»</b>",
+		media: &plus.Media{Kind: "photo", Source: "https://ibb.co/R4Q80VTh"},
+		kb:    &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: "admin ✓", CallbackData: "su:1"}}}},
+	}
+	if err := bot.replaceMenu(context.Background(), client, 100, page); err != nil {
+		t.Fatalf("replaceMenu should fall back to text instead of failing: %v", err)
+	}
+	// sendPhoto must NOT be retried with stripped look; replaceMenu must immediately fall back to sendMessage.
+	if len(calls) != 2 || calls[0] != "sendPhoto" || calls[1] != "sendMessage" {
+		t.Fatalf("unexpected Telegram API calls: %v (want [sendPhoto sendMessage])", calls)
+	}
+	if ref, _ := bot.LastRefused(); ref != "" {
+		t.Fatalf("media error must not set LastRefused, got %q", ref)
+	}
+	if med, at := bot.LastMediaError(); med == "" || at.IsZero() {
+		t.Fatalf("expected LastMediaError to be recorded, got %q %v", med, at)
+	}
+	bot.ClearMediaError()
+	if med, _ := bot.LastMediaError(); med != "" {
+		t.Fatalf("ClearMediaError did not clear error: %q", med)
 	}
 }

@@ -85,3 +85,28 @@ func TestUndressedClientIsMikans(t *testing.T) {
 		t.Fatalf("bodies %q", f.bodies)
 	}
 }
+
+func TestMediaErrorIsNotRefusedLook(t *testing.T) {
+	mediaErrs := []string{
+		"Bad Request: wrong type of the web page content",
+		"Bad Request: failed to get HTTP URL content",
+		"Bad Request: wrong file identifier/HTTP URL specified",
+		"Bad Request: MEDIA_CAPTION_TOO_LONG",
+	}
+	for _, desc := range mediaErrs {
+		err := &APIError{Code: 400, Description: desc}
+		if !IsMediaError(err) {
+			t.Fatalf("IsMediaError(%q) = false, want true", desc)
+		}
+		if Refused(err) {
+			t.Fatalf("Refused(%q) = true, want false (media error must not trigger look fallback)", desc)
+		}
+	}
+	lookErr := &APIError{Code: 400, Description: "Bad Request: DOCUMENT_INVALID"}
+	if IsMediaError(lookErr) {
+		t.Fatal("DOCUMENT_INVALID must not be classified as media error")
+	}
+	if !Refused(lookErr) {
+		t.Fatal("DOCUMENT_INVALID should be classified as Refused look")
+	}
+}

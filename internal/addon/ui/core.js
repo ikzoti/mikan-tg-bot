@@ -382,15 +382,28 @@ window.K = (() => {
     return m.media || (m.photo ? { kind: "photo", source: m.photo } : null);
   }
 
+  const NON_DIRECT_MEDIA_RE = /^https?:\/\/(?:www\.)?(?:ibb\.co\/|imgur\.com\/(?:a\/|gallery\/|[a-zA-Z0-9]+$)|prnt\.sc\/|t\.me\/|postimg\.cc\/|yapx\.ru\/|disk\.yandex\.|drive\.google\.com\/)/i;
+
   function mediaEditor(m, changed) {
     const cur = attachment(m);
     const kind = el("select", { "aria-label": "Тип вложения" }, el("option", { value: "", text: "Без вложения" }));
     for (const [k, label] of Object.entries(MEDIA_NAMES)) kind.append(el("option", { value: k, text: label }));
     kind.value = cur?.kind || "";
-    const src = el("input", { type: "text", spellcheck: "false", placeholder: "https://… или Telegram file_id", value: cur?.source || "" });
+    const src = el("input", { type: "text", spellcheck: "false", placeholder: "Прямая ссылка https://… (.jpg/.png) или Telegram file_id", value: cur?.source || "" });
     src.hidden = !kind.value;
+    const warn = el("small", {
+      class: "muted",
+      style: "color:var(--warn)",
+      text: "Похоже, это ссылка на веб-страницу, а не прямой файл (например, для ImgBB нужна прямая ссылка https://i.ibb.co/…/image.png, либо Telegram file_id). Telegram может отклонить такую ссылку.",
+    });
+    const updateWarn = () => {
+      const v = src.value.trim();
+      warn.hidden = !kind.value || !NON_DIRECT_MEDIA_RE.test(v);
+    };
+    updateWarn();
     const sync = () => {
       src.hidden = !kind.value;
+      updateWarn();
       delete m.photo;
       if (kind.value) m.media = { kind: kind.value, source: src.value.trim() };
       else delete m.media;
@@ -398,7 +411,7 @@ window.K = (() => {
     };
     kind.onchange = sync;
     src.oninput = sync;
-    return el("div", { class: "field" }, el("label", { text: "Медиа-вложение (опционально)" }), el("div", { class: "row" }, kind, src));
+    return el("div", { class: "field" }, el("label", { text: "Медиа-вложение (опционально)" }), el("div", { class: "row" }, kind, src), warn);
   }
 
   // Reusable Button Rows Editor (Mikan horizontal row geometry + swatches + collapsible conditions)

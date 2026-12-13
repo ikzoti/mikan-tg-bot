@@ -111,6 +111,16 @@
       ref.hidden = true;
     }
 
+    const medErr = $("media-error-banner");
+    if (medErr) {
+      if (v.media_error && v.media_error.text) {
+        medErr.hidden = false;
+        medErr.textContent = `Telegram отклонил медиа-вложение (${ago(v.media_error.at)}): ${v.media_error.text} — экран открыт без картинки. Укажите прямую ссылку на файл (не веб-страницу) или Telegram file_id.`;
+      } else {
+        medErr.hidden = true;
+      }
+    }
+
     $("sdk-pill").className = "pill " + (v.sdk_ready ? "good" : "warn");
     $("sdk-pill").textContent = v.sdk_ready ? "Подключено" : "Не настроено";
     $("hook-pill").className = "pill " + (v.hook_ready ? "good" : "warn");

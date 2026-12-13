@@ -49,11 +49,13 @@ type ext struct {
 	set *plus.Store
 	log *slog.Logger
 
-	mu      sync.Mutex
-	lc      *lookCtx
-	loading bool
-	refused time.Time
-	refuse  string
+	mu           sync.Mutex
+	lc           *lookCtx
+	loading      bool
+	refused      time.Time
+	refuse       string
+	mediaRefused time.Time
+	mediaRefuse  string
 
 	texts     *words
 	textsOf   *plus.Settings
@@ -78,6 +80,8 @@ func (b *Bot) Plus(set *plus.Store, log *slog.Logger) {
 		if b.x != nil {
 			b.x.mu.Lock()
 			b.x.lc = nil
+			b.x.refuse, b.x.refused = "", time.Time{}
+			b.x.mediaRefuse, b.x.mediaRefused = "", time.Time{}
 			b.x.mu.Unlock()
 		}
 	})
@@ -92,6 +96,24 @@ func (b *Bot) LastRefused() (string, time.Time) {
 	return b.x.refuse, b.x.refused
 }
 
+func (b *Bot) LastMediaError() (string, time.Time) {
+	if b.x == nil {
+		return "", time.Time{}
+	}
+	b.x.mu.Lock()
+	defer b.x.mu.Unlock()
+	return b.x.mediaRefuse, b.x.mediaRefused
+}
+
+func (b *Bot) ClearMediaError() {
+	if b.x == nil {
+		return
+	}
+	b.x.mu.Lock()
+	b.x.mediaRefuse, b.x.mediaRefused = "", time.Time{}
+	b.x.mu.Unlock()
+}
+
 func (x *ext) onRefused(method string, err error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -99,6 +121,15 @@ func (x *ext) onRefused(method string, err error) {
 		x.log.Warn("telegram refused custom look, sent plain fallback", "method", method, "err", err)
 	}
 	x.refused, x.refuse = time.Now(), err.Error()
+}
+
+func (x *ext) onMediaRefused(kind string, err error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if time.Since(x.mediaRefused) > time.Minute && x.log != nil {
+		x.log.Warn("telegram rejected screen media, sent text fallback", "kind", kind, "err", err)
+	}
+	x.mediaRefused, x.mediaRefuse = time.Now(), err.Error()
 }
 
 type lookCtx struct {

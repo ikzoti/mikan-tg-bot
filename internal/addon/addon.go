@@ -65,6 +65,8 @@ type Deps struct {
 	Set             *plus.Store
 	Log             *slog.Logger
 	Refused         func() (string, time.Time)
+	MediaError      func() (string, time.Time)
+	ClearMediaError func()
 	Texts           func() []plus.TextEntry
 	Saved           func(ctx context.Context)
 	Menu            *plus.Doc[plus.Menu]
@@ -240,6 +242,7 @@ type statusView struct {
 	Buttons          []plus.Button         `json:"buttons"`
 	Styles           []string              `json:"styles"`
 	Refused          *refusedView          `json:"refused,omitempty"`
+	MediaError       *refusedView          `json:"media_error,omitempty"`
 	Texts            []plus.TextEntry      `json:"texts"`
 	Menu             *plus.Menu            `json:"menu"`
 	Auto             *plus.Auto            `json:"auto"`
@@ -264,6 +267,7 @@ type diagnosticsResponse struct {
 	Chats     chatsView                   `json:"chats"`
 	Guard     guard.Metrics               `json:"guard"`
 	Refused   *refusedView                `json:"refused,omitempty"`
+	MediaErr  *refusedView                `json:"media_error,omitempty"`
 	Webhook   integration.DiagnosticsView `json:"webhook"`
 }
 
@@ -320,6 +324,11 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 	if d.Refused != nil {
 		if text, at := d.Refused(); text != "" {
 			v.Refused = &refusedView{Text: text, At: at.Unix()}
+		}
+	}
+	if d.MediaError != nil {
+		if text, at := d.MediaError(); text != "" {
+			v.MediaError = &refusedView{Text: text, At: at.Unix()}
 		}
 	}
 	if d.Users != nil {
@@ -440,6 +449,11 @@ func diagnostics(ctx context.Context, d Deps) diagnosticsResponse {
 	if d.Refused != nil {
 		if text, at := d.Refused(); text != "" {
 			res.Refused = &refusedView{Text: text, At: at.Unix()}
+		}
+	}
+	if d.MediaError != nil {
+		if text, at := d.MediaError(); text != "" {
+			res.MediaErr = &refusedView{Text: text, At: at.Unix()}
 		}
 	}
 	if d.WebhookDiag != nil {
@@ -579,6 +593,9 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 			saveFailed(w, d, "menu", err)
 			return
 		}
+		if d.ClearMediaError != nil {
+			d.ClearMediaError()
+		}
 		d.Log.Info("menu saved")
 		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
 
@@ -678,6 +695,9 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 			return
 		}
 		sc.invalidate()
+		if d.ClearMediaError != nil {
+			d.ClearMediaError()
+		}
 		d.Log.Info("settings bundle imported")
 		if in.Settings != nil && d.Saved != nil {
 			go func() {
