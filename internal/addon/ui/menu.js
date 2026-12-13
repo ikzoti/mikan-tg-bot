@@ -555,7 +555,7 @@ window.MenuTab = (() => {
         question: texts.payHow || "Как оплатить?",
       };
       const cardLbl = (texts.payCard || "💳 Картой или СБП — %s").replace("%s", "99 ₽");
-      const starsLbl = (texts.payStars || "⭐ Telegram Stars — %s").replace("%s", "⭐ 60");
+      const starsLbl = (texts.payStars || "⭐ Telegram Stars — %s").replace("%s", "60 ★");
       rows = [
         [sysButton("pay_card", cardLbl, {}, "pay")],
         [sysButton("pay_stars", starsLbl, {}, "pay")],

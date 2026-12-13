@@ -82,41 +82,49 @@ func (b *Bot) trafficPackage(ctx context.Context, lang string, w *words, userID,
 
 // payButtons: a button per provider that takes the price; data is the callback prefix
 // the provider's code is added to, name names the marketplace's adapters.
+// Order: Card/SBP (yookassa) first, then other non-crypto RUB addons, then Telegram Stars,
+// then CryptoBot — so the most popular payment method sits on top.
 func (w *words) payButtons(data string, stars, rub int64, av billing.Available, name func(id string) string) [][]tgate.Button {
 	rows := [][]tgate.Button{}
+	var cryptoRows [][]tgate.Button
+	if rub > 0 {
+		ids := slices.Clone(av.Addons)
+		rank := map[string]int{"yookassa": 0, "cryptobot": 2}
+		slices.SortStableFunc(ids, func(a, b string) int {
+			ra, oka := rank[a]
+			if !oka {
+				ra = 1
+			}
+			rb, okb := rank[b]
+			if !okb {
+				rb = 1
+			}
+			if ra != rb {
+				return ra - rb
+			}
+			return strings.Compare(a, b)
+		})
+		for _, id := range ids {
+			text := fmt.Sprintf(w.payAddon, name(id), w.price(rub, "RUB"))
+			switch id {
+			case "yookassa":
+				text = fmt.Sprintf(w.payCard, w.price(rub, "RUB"))
+			case "cryptobot":
+				text = fmt.Sprintf(w.payCrypto, w.price(rub, "RUB"))
+			}
+			row := []tgate.Button{{Text: text, CallbackData: data + addonCode(id)}}
+			if id == "cryptobot" {
+				cryptoRows = append(cryptoRows, row)
+			} else {
+				rows = append(rows, row)
+			}
+		}
+	}
 	if stars > 0 {
-		rows = append(rows, []tgate.Button{{Text: fmt.Sprintf(w.payStars, w.price(stars, "XTR")), CallbackData: data + "s"}})
+		// Monochrome ★ avoids a second clunky yellow ⭐ emoji inside the button alongside custom icons.
+		rows = append(rows, []tgate.Button{{Text: fmt.Sprintf(w.payStars, strconv.FormatInt(stars, 10)+" ★"), CallbackData: data + "s"}})
 	}
-	if rub <= 0 {
-		return rows
-	}
-	// Cards first: YooKassa, then CryptoBot, then the rest by id. Those two keep the words
-	// buyers knew them by; the others go by their own names.
-	ids := slices.Clone(av.Addons)
-	rank := map[string]int{"yookassa": 0, "cryptobot": 1}
-	slices.SortStableFunc(ids, func(a, b string) int {
-		ra, oka := rank[a]
-		rb, okb := rank[b]
-		switch {
-		case oka && okb:
-			return ra - rb
-		case oka:
-			return -1
-		case okb:
-			return 1
-		}
-		return strings.Compare(a, b)
-	})
-	for _, id := range ids {
-		text := fmt.Sprintf(w.payAddon, name(id), w.price(rub, "RUB"))
-		switch id {
-		case "yookassa":
-			text = fmt.Sprintf(w.payCard, w.price(rub, "RUB"))
-		case "cryptobot":
-			text = fmt.Sprintf(w.payCrypto, w.price(rub, "RUB"))
-		}
-		rows = append(rows, []tgate.Button{{Text: text, CallbackData: data + addonCode(id)}})
-	}
+	rows = append(rows, cryptoRows...)
 	return rows
 }
 

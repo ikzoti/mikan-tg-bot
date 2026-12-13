@@ -1139,4 +1139,16 @@ func TestBuyDeviceFlexibleLookProviderIconsVisibilityAndCustomEmojiMarkdown(t *t
 	if strings.Contains(p0.text, "Обход БС") || strings.Contains(p0.text, "pool_") {
 		t.Fatalf("empty pool lines were not dropped: %q", p0.text)
 	}
+
+	// 6. payButtons puts Card/SBP (yookassa) first, Telegram Stars second (with crisp ★), CryptoBot last.
+	payRows := w.payButtons("py:1:", 125, 14900, billing.Available{Stars: true, Addons: []string{"cryptobot", "yookassa"}}, func(id string) string { return id })
+	if len(payRows) != 3 {
+		t.Fatalf("expected 3 pay rows, got %d", len(payRows))
+	}
+	if payRows[0][0].CallbackData != "py:1:y" || payRows[1][0].CallbackData != "py:1:s" || payRows[2][0].CallbackData != "py:1:c" {
+		t.Fatalf("unexpected pay button order: %+v", payRows)
+	}
+	if strings.Contains(payRows[1][0].Text, "⭐ 125") || !strings.Contains(payRows[1][0].Text, "125 ★") {
+		t.Fatalf("unexpected Stars button text: %q", payRows[1][0].Text)
+	}
 }
