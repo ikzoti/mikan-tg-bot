@@ -101,12 +101,14 @@ window.LookTab = (() => {
     draft.look.icons = draft.look.icons || {};
     for (const b of (view && view.buttons) || []) {
       const cur = draft.look.icons[b.key] || { id: "", style: "" };
+      const swatch = el("span", { class: "swatch " + (cur.style || "") });
       const styleSel = el("select");
       for (const s of (view.styles || ["", "primary", "success", "danger"])) {
         styleSel.append(el("option", { value: s, text: STYLE_NAMES[s] || s }));
       }
       styleSel.value = cur.style || "";
       const update = (idVal, styleVal) => {
+        swatch.className = "swatch " + (styleVal || "");
         if (idVal || styleVal) draft.look.icons[b.key] = { id: idVal, style: styleVal };
         else delete draft.look.icons[b.key];
         onChange();
@@ -117,7 +119,7 @@ window.LookTab = (() => {
       box.append(el("div", { class: "icon-row" },
         el("div", {}, el("b", { class: "small", text: b.name }), b.hint ? el("div", { class: "muted small", text: b.hint }) : null),
         iconWrap,
-        styleSel));
+        el("div", { class: "row" }, swatch, styleSel)));
     }
   }
 

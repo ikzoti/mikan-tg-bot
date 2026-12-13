@@ -9,13 +9,16 @@ import (
 
 func TestMenuNormalizeTrimsExpiredAndStarterIsValid(t *testing.T) {
 	m := StarterMenu()
-	m.Expired = "  expired  "
-	m.Normalize()
-	if m.Expired != "expired" {
-		t.Fatalf("Expired = %q, want %q", m.Expired, "expired")
-	}
 	if err := m.Valid(); err != nil {
 		t.Fatalf("StarterMenu should be valid: %v", err)
+	}
+	m.Expired = "  main  "
+	m.Normalize()
+	if m.Expired != "main" {
+		t.Fatalf("Expired = %q, want %q", m.Expired, "main")
+	}
+	if err := m.Valid(); err != nil {
+		t.Fatalf("StarterMenu with trimmed Expired should be valid: %v", err)
 	}
 }
 

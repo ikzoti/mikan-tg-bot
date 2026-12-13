@@ -103,7 +103,7 @@ window.MenuTab = (() => {
 
     const screens = draft.screens || [];
     if (!screens.length) {
-      box.append(el("p", { class: "empty small", text: "Разделов пока нет. Нажмите «Загрузить стартовый шаблон» или «+ Раздел»." }));
+      box.append(el("p", { class: "empty small", text: "Разделов пока нет. Нажмите «Загрузить стандартное меню Mikan» или «+ Раздел»." }));
       return;
     }
 
@@ -302,7 +302,7 @@ window.MenuTab = (() => {
         onChange();
       };
       if ((draft.screens || []).length) {
-        ask($("menu-starter"), "Заменить текущие разделы стартовым шаблоном?", apply, "Заменить");
+        ask($("menu-starter"), "Заменить текущие разделы стандартным меню Mikan?", apply, "Заменить");
       } else {
         apply();
       }

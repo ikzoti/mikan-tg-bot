@@ -92,85 +92,43 @@ var screenID = regexp.MustCompile(`^[a-z0-9]{1,12}$`)
 
 func DefaultMenu() Menu { return Menu{Screens: []Screen{}} }
 
-// StarterMenu returns a clean, universal starter menu template ready for any Mikan panel.
+// StarterMenu returns a starter menu matching the standard official Mikan bot layout
+// (exact default texts and buttons from tgbot.Default("ru") and tgbot.welcome).
 func StarterMenu() Menu {
 	return Menu{
 		On:      true,
 		Main:    "main",
-		Expired: "expired",
+		Expired: "",
 		Welcome: "welcome",
 		Screens: []Screen{
 			{
 				ID:   "main",
 				Name: "Главное меню",
-				Text: "✨ **{brand}**\n\nПривет, {first_name}!\n├ 🌐 **Статус:** *{state}*\n├ 📅 **Действует:** *{term}*\n└ 📦 **Трафик:** *{traffic}*\n\nВыбери действие ниже 👇",
+				Text: "{brand} · {name}\n\n{state}\n📅 {term}\n📦 {traffic}\n📱 Устройства: {devices}",
 				Rows: [][]Action{
-					{{Label: "Подключиться", Do: "connect", Status: "active", Style: "success"}},
-					{{Label: "Продлить подписку", Do: "renew", Style: "success"}},
 					{
-						{Label: "Моя подписка", Do: "sub", Style: "primary"},
-						{Label: "Устройства", Do: "devices", Status: "active", Style: "primary"},
+						{Label: "📊 Подписка", Do: "sub"},
+						{Label: "📱 Устройства", Do: "devices"},
 					},
+					{{Label: "🔌 Подключить устройство", Do: "connect"}},
 					{
-						{Label: "Помощь", Do: "screen", To: "help"},
-						{Label: "О сервисе", Do: "screen", To: "about"},
+						{Label: "💳 Продлить", Do: "renew"},
+						{Label: "💬 Поддержка", Do: "support"},
 					},
-					{{Label: "Открыть страницу подписки", Do: "app"}},
-				},
-			},
-			{
-				ID:   "expired",
-				Name: "Истёкшая подписка",
-				Text: "⛔️ **Подписка «{name}» закончилась**\n\nПривет, {first_name}! Продли подписку — все устройства заработают сразу без перенастройки.",
-				Rows: [][]Action{
-					{{Label: "Продлить подписку", Do: "renew", Style: "success"}},
-					{
-						{Label: "Моя подписка", Do: "sub", Style: "primary"},
-						{Label: "Промокоды", Do: "promo"},
-					},
-					{
-						{Label: "Поддержка", Do: "support"},
-						{Label: "О сервисе", Do: "screen", To: "about"},
-					},
-					{{Label: "Открыть страницу подписки", Do: "app"}},
+					{{Label: "🌐 Открыть страницу подписки", Do: "app"}},
+					{{Label: "🎟 Промокоды", Do: "promo"}},
 				},
 			},
 			{
 				ID:   "welcome",
-				Name: "Первый экран",
-				Text: "👋 **Добро пожаловать в {brand}, {first_name}!**\n\n├ ⚡️ Высокая скорость и стабильное подключение\n├ 📱 Поддержка iOS, Android, Windows, macOS и ТВ\n└ 🎧 Живая поддержка\n\nВыбери действие ниже 👇",
+				Name: "Первый экран (без подписки)",
+				Text: "Это бот {brand}.\n\nЧтобы управлять подпиской, откройте её страницу и нажмите «Открыть в Telegram» — или пришлите сюда ссылку на подписку.",
 				Rows: [][]Action{
-					{{Label: "Купить подписку", Do: "buy", Style: "success"}},
-					{{Label: "Попробовать бесплатно", Do: "trial", Style: "primary"}},
-					{
-						{Label: "Инструкции", Do: "screen", To: "help"},
-						{Label: "Поддержка", Do: "support"},
-					},
-					{{Label: "О сервисе", Do: "screen", To: "about"}},
+					{{Label: "🎁 Попробовать бесплатно", Do: "trial"}},
+					{{Label: "🎁 Бесплатный тариф", Do: "free"}},
+					{{Label: "🛒 Купить подписку", Do: "buy"}},
+					{{Label: "💬 Поддержка", Do: "support"}},
 				},
-			},
-			{
-				ID:   "help",
-				Name: "Помощь и инструкции",
-				Text: "📖 **Помощь · {brand}**\n\n1. Установи VPN-клиент на устройство\n2. Открой страницу подписки или скопируй ссылку\n3. Включи подключение — готово ✅\n\n> Если что-то не работает — напиши в поддержку, поможем.",
-				Rows: [][]Action{
-					{{Label: "Открыть страницу подписки", Do: "app", Status: "active", Style: "success"}},
-					{
-						{Label: "Скопировать ссылку", Do: "copy", Status: "active", Style: "primary"},
-						{Label: "QR-код", Do: "qr", Status: "active"},
-					},
-					{{Label: "Поддержка", Do: "support"}},
-				},
-				Back: true,
-			},
-			{
-				ID:   "about",
-				Name: "О сервисе",
-				Text: "ℹ️ **О сервисе · {brand}**\n\nЗдесь можно указать информацию о вашем сервисе, ссылки на канал новостей, политику конфиденциальности и пользовательское соглашение.",
-				Rows: [][]Action{
-					{{Label: "Поддержка", Do: "support"}},
-				},
-				Back: true,
 			},
 		},
 	}

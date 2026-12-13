@@ -396,7 +396,7 @@ window.K = (() => {
     return el("div", { class: "field" }, el("label", { text: "Медиа-вложение (опционально)" }), el("div", { class: "row" }, kind, src));
   }
 
-  // Reusable Button Rows Editor
+  // Reusable Button Rows Editor (Mikan horizontal row geometry + swatches + collapsible conditions)
   function rowsEditor(rows, changed) {
     const box = el("div", { class: "btn-rows" });
     const blank = () => {
@@ -404,6 +404,7 @@ window.K = (() => {
       const hasScreens = !!(m && Array.isArray(m.screens) && m.screens.length > 0);
       return { label: "", do: hasScreens ? "screen" : "menu" };
     };
+    const STATUS_LABELS = { "": "любой", none: "без подписки", active: "активная", expired: "истёкшая", disabled: "отключена" };
     const draw = () => {
       box.replaceChildren();
       const view = appCtx.getView() || {};
@@ -414,12 +415,12 @@ window.K = (() => {
       rows.forEach((row, ri) => {
         const cards = el("div", { class: "btn-row-cards" });
         row.forEach((b, bi) => {
-          const label = el("input", { type: "text", maxlength: "40", placeholder: "Надпись кнопки", value: b.label || "" });
-          const what = el("select");
+          const label = el("input", { type: "text", class: "btn-label-input", maxlength: "40", placeholder: "Надпись кнопки", value: b.label || "" });
+          const what = el("select", { title: "Действие кнопки" });
           for (const d of doings) what.append(el("option", { value: d.key, text: d.name }));
           what.value = b.do || "menu";
 
-          const to = el("select");
+          const to = el("select", { title: "Целевой раздел" });
           const fillTo = () => {
             to.replaceChildren(el("option", { value: "", text: "— выберите раздел —" }));
             for (const s of (menu && menu.screens) || []) to.append(el("option", { value: s.id, text: s.name || s.id }));
@@ -428,21 +429,33 @@ window.K = (() => {
           fillTo();
 
           const url = el("input", { type: "text", spellcheck: "false", placeholder: "https://… или {link}", value: b.url || "" });
-          const status = el("select");
+          const status = el("select", { title: "Показывать при статусе" });
           for (const [val, txt] of [["", "Любой статус"], ["none", "Без подписки"], ["active", "Активная"], ["expired", "Истёкшая"], ["disabled", "Отключена"]]) {
             status.append(el("option", { value: val, text: txt }));
           }
           status.value = b.status || "";
 
-          const style = el("select");
+          const swatch = el("span", { class: "swatch " + (b.style || "") });
+          const style = el("select", { title: "Цвет кнопки" });
           for (const s of view.styles || ["", "primary", "success", "danger"]) style.append(el("option", { value: s, text: STYLE_NAMES[s] || s }));
           style.value = b.style || "";
+
+          const condSummary = el("summary", {});
+          const condWrap = el("details", { class: "btn-cond" }, condSummary);
+          const updateCondLabel = () => {
+            const parts = [];
+            if (b.status) parts.push(STATUS_LABELS[b.status] || b.status);
+            if (b.tariffs && b.tariffs.length) parts.push(b.tariffs.join(", "));
+            condSummary.textContent = parts.length ? "Условия: " + parts.join(" · ") : "Условия показа";
+            condWrap.classList.toggle("has-cond", parts.length > 0);
+          };
 
           const sync = (notify = true) => {
             b.label = label.value;
             b.do = what.value;
             if (status.value) b.status = status.value; else delete b.status;
             if (style.value) b.style = style.value; else delete b.style;
+            swatch.className = "swatch " + (b.style || "");
             if (b.do === "screen" && to.value) b.to = to.value; else delete b.to;
             if (b.do === "url" && url.value.trim()) b.url = url.value.trim(); else delete b.url;
             to.hidden = b.do !== "screen";
@@ -450,6 +463,7 @@ window.K = (() => {
             label.classList.toggle("invalid", !b.label.trim());
             to.classList.toggle("invalid", b.do === "screen" && !b.to);
             url.classList.toggle("invalid", b.do === "url" && b.url !== "{link}" && !/^(https|tg):\/\/\S+$/.test(b.url || ""));
+            updateCondLabel();
             if (notify) changed();
           };
 
@@ -458,11 +472,11 @@ window.K = (() => {
             changed();
           }, "Иконка (ID)");
 
-          const tariffWrap = el("details", {},
-            el("summary", { class: "small muted", text: "Тарифы: " + ((b.tariffs && b.tariffs.length) ? b.tariffs.join(", ") : "все") }),
-            el("div", { class: "gap-top-sm" }, tariffChips(b.tariffs || [], tariffs, (sel) => {
+          condWrap.append(el("div", { class: "stack gap-top-sm" },
+            status,
+            tariffChips(b.tariffs || [], tariffs, (sel) => {
               if (sel.length) b.tariffs = sel; else delete b.tariffs;
-              tariffWrap.querySelector("summary").textContent = "Тарифы: " + (sel.length ? sel.join(", ") : "все");
+              updateCondLabel();
               changed();
             })));
 
@@ -474,28 +488,32 @@ window.K = (() => {
           status.onchange = () => sync();
           style.onchange = () => sync();
 
+          const moveLeft = bi > 0 ? el("button", {
+            type: "button", class: "btn tiny", title: "Левее в ряду", text: "←",
+            onclick: () => { row.splice(bi - 1, 0, row.splice(bi, 1)[0]); draw(); changed(); },
+          }) : null;
           const delBtn = el("button", {
             type: "button", class: "btn tiny danger", title: "Удалить кнопку", text: "×",
             onclick: () => { row.splice(bi, 1); if (!row.length) rows.splice(ri, 1); draw(); changed(); },
           });
 
           cards.append(el("div", { class: "btn-card" },
-            el("div", { class: "row" }, label, delBtn),
+            el("div", { class: "row" }, label, moveLeft, delBtn),
             what, to, url,
-            el("div", { class: "row" }, status, style),
+            el("div", { class: "row" }, swatch, style),
             iconField,
-            tariffWrap));
+            condWrap));
           sync(false);
         });
 
-        const tools = el("div", { class: "row wrap" },
-          row.length < 3 ? el("button", { type: "button", class: "btn tiny", text: "+ Кнопка в ряд", onclick: () => { row.push(blank()); draw(); changed(); } }) : null,
-          ri > 0 ? el("button", { type: "button", class: "btn tiny", text: "↑ Выше", onclick: () => { rows.splice(ri - 1, 0, rows.splice(ri, 1)[0]); draw(); changed(); } }) : null,
-          ri < rows.length - 1 ? el("button", { type: "button", class: "btn tiny", text: "↓ Ниже", onclick: () => { rows.splice(ri + 1, 0, rows.splice(ri, 1)[0]); draw(); changed(); } }) : null);
-        box.append(el("div", { class: "btn-row-wrap" }, cards, tools));
+        const tools = el("div", { class: "row-tools" },
+          row.length < 3 ? el("button", { type: "button", class: "btn tiny", title: "Добавить кнопку в этот ряд", text: "+", onclick: () => { row.push(blank()); draw(); changed(); } }) : null,
+          ri > 0 ? el("button", { type: "button", class: "btn tiny", title: "Поднять ряд выше", text: "↑", onclick: () => { rows.splice(ri - 1, 0, rows.splice(ri, 1)[0]); draw(); changed(); } }) : null,
+          ri < rows.length - 1 ? el("button", { type: "button", class: "btn tiny", title: "Опустить ряд ниже", text: "↓", onclick: () => { rows.splice(ri + 1, 0, rows.splice(ri, 1)[0]); draw(); changed(); } }) : null);
+        box.append(el("div", { class: "btn-line" }, cards, tools));
       });
       if (rows.length < 10) {
-        box.append(el("button", { type: "button", class: "btn small", text: "+ Добавить ряд кнопок", onclick: () => { rows.push([blank()]); draw(); changed(); } }));
+        box.append(el("button", { type: "button", class: "btn small", style: "align-self:flex-start", text: "+ Добавить ряд кнопок", onclick: () => { rows.push([blank()]); draw(); changed(); } }));
       }
     };
     draw();

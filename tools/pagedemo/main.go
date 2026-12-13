@@ -34,18 +34,22 @@ const harnessHTML = `<!doctype html>
 <title>Mikan Admin — Demo Harness (mikan-tg-bot)</title>
 <style>
   :root { color-scheme: light dark; }
-  body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; }
-  @media (prefers-color-scheme: light) { body { background: #f1f5f9; color: #0f172a; } }
-  .bar { padding: 10px 16px; border-bottom: 1px solid rgba(148,163,184,0.2); display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
-  iframe { width: 100%; height: calc(100vh - 42px); border: 0; display: block; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: radial-gradient(circle at 20% 0%, #1d2233 0%, #0d1018 70%); color: #e7e9ed; min-height: 100vh; }
+  @media (prefers-color-scheme: light) { body { background: radial-gradient(circle at 20% 0%, #eef2f9 0%, #e4e8f0 70%); color: #161a24; } }
+  .bar { padding: 10px 20px; border-bottom: 1px solid rgba(255,255,255,0.08); display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: #a6adb8; }
+  .glass { margin: 16px auto; max-width: 1180px; border-radius: 18px; border: 1px solid rgba(255,255,255,0.09); background: rgba(24, 28, 38, 0.55); backdrop-filter: blur(18px); overflow: hidden; }
+  @media (prefers-color-scheme: light) { .glass { background: rgba(255,255,255,0.7); border-color: rgba(22,26,36,0.09); } }
+  iframe { width: 100%; height: calc(100vh - 76px); border: 0; display: block; background: transparent; }
 </style>
 </head>
 <body>
 <div class="bar">
   <b>Mikan Panel · Демо-стенд аддона mikan-tg-bot</b>
-  <span>Локальное хранилище KV в памяти</span>
+  <span>Режим песочницы sandbox="allow-scripts"</span>
 </div>
+<div class="glass">
 <iframe id="frame" sandbox="allow-scripts" src="/ui/index.html"></iframe>
+</div>
 <script>
 window.addEventListener("message", async (ev) => {
   const m = ev.data;

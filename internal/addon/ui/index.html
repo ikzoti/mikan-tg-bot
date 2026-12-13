@@ -17,7 +17,7 @@
   <header class="topbar">
     <div class="topbar-title">
       <h1>Telegram-бот подписчиков</h1>
-      <p class="sub">Конструктор меню, уведомления, сегментированные рассылки, защита от флуда и диагностика вебхуков.</p>
+      <p class="sub">Бот подписчиков для панели Mikan: конструктор меню с интерактивным превью, уведомления, рассылки по тарифам и диагностика вебхуков.</p>
     </div>
     <div class="topbar-right">
       <span id="state-pill" class="pill">Загрузка…</span>
@@ -47,14 +47,14 @@
 
   <!-- TAB 1: MENU -->
   <section class="tab-panel" data-panel="menu">
-    <div class="card">
+    <div class="section-block">
       <div class="row between wrap">
         <div>
-          <h2>Конструктор меню</h2>
-          <p class="hint">Соберите экраны и кнопки бота. В предпросмотре можно нажимать кнопки и проверять переходы для разных статусов и тарифов.</p>
+          <h2>Меню бота</h2>
+          <p class="hint">Нажмите «Загрузить стандартное меню Mikan», чтобы взять за основу стандартного бота и настроить экраны под себя. В превью справа можно нажимать кнопки и проверять переходы.</p>
         </div>
         <div class="row wrap">
-          <button type="button" class="btn small" id="menu-starter" disabled>Загрузить стартовый шаблон</button>
+          <button type="button" class="btn small" id="menu-starter" disabled>Загрузить стандартное меню Mikan</button>
           <label class="switch"><input autocomplete="off" type="checkbox" id="menu-on" disabled><span>Включить своё меню</span></label>
         </div>
       </div>
@@ -74,19 +74,21 @@
       </div>
     </div>
 
-    <div class="menu-workspace gap-top">
-      <aside class="card menu-sidebar">
-        <div class="row between">
-          <h3>Разделы и карта</h3>
-          <button type="button" class="btn small primary" id="screen-add" disabled>+ Раздел</button>
+    <div class="section-block">
+      <div class="menu-workspace">
+        <aside class="card menu-sidebar">
+          <div class="row between">
+            <h3>Разделы и карта</h3>
+            <button type="button" class="btn small primary" id="screen-add" disabled>+ Раздел</button>
+          </div>
+          <div id="menu-health" class="gap-top-sm"></div>
+          <div id="screen-list" class="screen-list gap-top-sm">
+            <p class="empty">Загрузка…</p>
+          </div>
+        </aside>
+        <div class="menu-editor-wrap" id="screen-editor">
+          <div class="card"><p class="empty">Выберите раздел слева или создайте новый.</p></div>
         </div>
-        <div id="menu-health" class="gap-top-sm"></div>
-        <div id="screen-list" class="screen-list gap-top-sm">
-          <p class="empty">Загрузка…</p>
-        </div>
-      </aside>
-      <div class="menu-editor-wrap" id="screen-editor">
-        <div class="card"><p class="empty">Выберите раздел слева или создайте новый.</p></div>
       </div>
     </div>
   </section>
@@ -247,7 +249,7 @@
         <span id="texts-count" class="muted small"></span>
       </div>
       <p class="hint">Переопределение встроенных текстов (экран подписки, устройств, магазина, ошибок). Пустое поле оставляет стандартный текст mikan.</p>
-      <input autocomplete="off" type="text" id="texts-search" class="narrow-input gap-top-sm" placeholder="Поиск текста (например: «Устройства», «Назад», «пробный»)…" disabled>
+      <input autocomplete="off" type="text" id="texts-search" class="narrow-input gap-top-sm" placeholder="Поиск по текстам (Устройства, Назад, пробный)…" disabled>
       <div id="texts-list" class="gap-top-sm"></div>
     </div>
   </section>
