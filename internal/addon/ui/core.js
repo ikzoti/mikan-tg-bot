@@ -180,6 +180,10 @@ window.K = (() => {
     s = s.replace(/\\([*_~`|[\]\\])/g, (_, ch) => hold(ch));
     s = s.replace(/`([^`\n]+)`/g, (_, inner) => hold(`<code>${fillVarsHTML(inner, sampleVars)}</code>`));
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|tg:\/\/[^\s)]+)\)/g, (_, label, href) => {
+      const em = href.match(/^tg:\/\/emoji\?id=([0-9]{5,25})$/);
+      if (em) {
+        return hold(`<span class="tg-custom-emoji" title="TG Premium эмодзи ${em[1]}">${fillVarsHTML(label, sampleVars)}</span>`);
+      }
       const safeLabel = formatPlain(label);
       return hold(`<a href="${href}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`);
     });

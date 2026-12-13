@@ -142,6 +142,8 @@ var delims = []delim{
 	{"*", markItalic, "i"}, {"_", markItalic, "i"},
 }
 
+var tgEmojiHrefRe = regexp.MustCompile(`^tg://emoji\?id=([0-9]{5,25})$`)
+
 // inline converts the marks of s; open are the marks around it.
 func inline(s string, text func(string) string, open mark) string {
 	var out, plain strings.Builder
@@ -174,7 +176,11 @@ func inline(s string, text func(string) string, open mark) string {
 		case c == '[' && open&markLink == 0:
 			if end, label, href, ok := link(s, i); ok {
 				flush()
-				out.WriteString(`<a href="` + html.EscapeString(href) + `">` + inline(label, text, open|markLink) + "</a>")
+				if em := tgEmojiHrefRe.FindStringSubmatch(href); em != nil {
+					out.WriteString(`<tg-emoji emoji-id="` + em[1] + `">` + text(label) + "</tg-emoji>")
+				} else {
+					out.WriteString(`<a href="` + html.EscapeString(href) + `">` + inline(label, text, open|markLink) + "</a>")
+				}
 				i = end
 				continue
 			}

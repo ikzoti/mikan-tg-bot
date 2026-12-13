@@ -110,6 +110,14 @@ func (b *Bot) subsInSub() bool {
 	return b.x != nil && b.x.set.Get().SubsInSub
 }
 
+func (b *Bot) hideBuyDeviceSub() bool {
+	return b.x != nil && b.x.set.Get().HideBuyDeviceSub
+}
+
+func (b *Bot) hideBuyDeviceDevs() bool {
+	return b.x != nil && b.x.set.Get().HideBuyDeviceDevs
+}
+
 // screenMedia returns the optional media attachment configured for a system screen key.
 func (b *Bot) screenMedia(key string) *plus.Media {
 	if b.x == nil {

@@ -970,3 +970,120 @@ func (b *reissueCountBackend) Reissue(context.Context, int64) error {
 	b.calls.Add(1)
 	return nil
 }
+
+func TestBuyDeviceFlexibleLookProviderIconsVisibilityAndCustomEmojiMarkdown(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient("http://127.0.0.1:1", "tok", nil)
+	out := tgate.NewOutbox(client, tgate.DefaultLimits, time.Now, func(int64) {}, func(error) {})
+	be := &stubBackend{}
+	be.shop.hasDevice = true
+	be.shop.deviceOffer = billing.DeviceOffer{Limit: 3, Extra: 0, Max: 5, Rub: 9900, Stars: 60}
+	be.shop.deviceAvail = billing.Available{Addons: []string{"yookassa", "cryptobot"}}
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: be, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	set := plus.NewStore(nil, log)
+	bot.Plus(set, log)
+
+	cfg := plus.Default()
+	cfg.Look.On = true
+	cfg.Look.StripEmoji = true
+	cfg.Look.Icons = map[string]plus.Icon{
+		"buy_device": {ID: "5249999999999999901", Style: "success"},
+		"pay":        {ID: "5249999999999999902", Style: "primary"},
+		"pay_card":   {ID: "5249999999999999903", Style: "success"},
+		"pay_stars":  {ID: "5249999999999999904"},
+	}
+	cfg.Texts["buyDevice"] = "📱 +1 устройство"
+	if err := cfg.Valid(); err != nil {
+		t.Fatalf("settings valid failed: %v", err)
+	}
+	if err := CheckTexts(&cfg); err != nil {
+		t.Fatalf("CheckTexts failed: %v", err)
+	}
+	set.Use(cfg)
+
+	// 1. dress() styles both e (Sub) and e:d (Devices) with buy_device icon+style and strips leading emoji,
+	// and styles ep:<uid>:<prov>[:d] with per-provider keys (falling back to pay for style/missing icon).
+	payload := map[string]any{
+		"chat_id": 100,
+		"text":    "test",
+		"reply_markup": map[string]any{
+			"inline_keyboard": [][]map[string]any{
+				{{"text": "📱 +1 устройство", "callback_data": "e"}},
+				{{"text": "📱 +1 устройство", "callback_data": "e:d"}},
+				{{"text": "💳 Картой — 99 ₽", "callback_data": "ep:42:y:d"}},
+				{{"text": "⭐ Stars — ⭐ 60", "callback_data": "ep:42:s"}},
+				{{"text": "💎 Криптой — 99 ₽", "callback_data": "ep:42:c"}},
+			},
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	dressed, ok := bot.dress("sendMessage", raw)
+	if !ok {
+		t.Fatal("expected dress() to decorate buy_device and payment buttons")
+	}
+	var outMsg struct {
+		ReplyMarkup struct {
+			InlineKeyboard [][]struct {
+				Text  string `json:"text"`
+				Icon  string `json:"icon_custom_emoji_id"`
+				Style string `json:"style"`
+			} `json:"inline_keyboard"`
+		} `json:"reply_markup"`
+	}
+	if err := json.Unmarshal(dressed, &outMsg); err != nil {
+		t.Fatal(err)
+	}
+	kb := outMsg.ReplyMarkup.InlineKeyboard
+	if kb[0][0].Icon != "5249999999999999901" || kb[0][0].Style != "success" || kb[0][0].Text != "+1 устройство" {
+		t.Fatalf("buy_device 'e' = %+v", kb[0][0])
+	}
+	if kb[1][0].Icon != "5249999999999999901" || kb[1][0].Style != "success" || kb[1][0].Text != "+1 устройство" {
+		t.Fatalf("buy_device 'e:d' = %+v", kb[1][0])
+	}
+	if kb[2][0].Icon != "5249999999999999903" || kb[2][0].Style != "success" {
+		t.Fatalf("pay_card 'ep:42:y:d' = %+v", kb[2][0])
+	}
+	// pay_stars sets its own icon and inherits style "primary" from fallback "pay".
+	if kb[3][0].Icon != "5249999999999999904" || kb[3][0].Style != "primary" {
+		t.Fatalf("pay_stars 'ep:42:s' = %+v", kb[3][0])
+	}
+	// pay_crypto not configured -> falls back cleanly to "pay" icon+style.
+	if kb[4][0].Icon != "5249999999999999902" || kb[4][0].Style != "primary" {
+		t.Fatalf("pay_crypto fallback 'ep:42:c' = %+v", kb[4][0])
+	}
+
+	// 2. Custom menu buy_device button strips leading emoji when own Icon + StripEmoji are set.
+	w := wordsFor("ru")
+	u := db.User{ID: 42, Name: "Main", Status: "active"}
+	btn, ok := bot.actionButton(context.Background(), Config{Lang: "ru"}, w, 100,
+		plus.Action{Label: "📱 Докупить слот", Do: "buy_device", Icon: "5249999999999999909", Style: "danger"},
+		"main", false, "", subsOf{list: []db.User{u}, u: u, ok: true})
+	if !ok || btn.Text != "Докупить слот" || btn.Icon != "5249999999999999909" || btn.Style != "danger" {
+		t.Fatalf("custom buy_device actionButton = %+v, ok=%v", btn, ok)
+	}
+
+	// 3. HideBuyDeviceSub / HideBuyDeviceDevs hide auto button on Sub / Devices screens.
+	cfg.HideBuyDeviceSub = true
+	cfg.HideBuyDeviceDevs = true
+	set.Use(cfg)
+	devBe := &manyDevicesBackend{count: 1}
+	devBe.shop = be.shop
+	devBot := New(Deps{Backend: devBe, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	devBot.Plus(set, log)
+	_, devKB := devBot.devices(context.Background(), w, u, "d", 0, "", time.Now())
+	for _, row := range devKB.InlineKeyboard {
+		for _, b := range row {
+			if b.CallbackData == "e:d" || b.CallbackData == "e" {
+				t.Fatalf("expected buy_device button to be hidden on Devices when HideBuyDeviceDevs=true")
+			}
+		}
+	}
+
+	// 4. Inline Telegram Premium emoji syntax [📱](tg://emoji?id=...) renders to <tg-emoji>.
+	rendered := render("Нажми [📱](tg://emoji?id=5399978620808638859) для докупки", nil)
+	want := `Нажми <tg-emoji emoji-id="5399978620808638859">📱</tg-emoji> для докупки`
+	if rendered != want {
+		t.Fatalf("render tg://emoji = %q, want %q", rendered, want)
+	}
+}

@@ -324,6 +324,11 @@ func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64
 		}
 		label = strings.ReplaceAll(label, "{subs_count}", cnt)
 	}
+	if a.Icon != "" && b.x != nil && b.x.set.Get().Look.StripEmoji {
+		if stripped := StripLeadingEmoji(label); stripped != "" {
+			label = stripped
+		}
+	}
 	btn := tgate.Button{Text: label, Icon: a.Icon, Style: a.Style}
 	if a.Status != "" && a.Status != s.status(b.d.Now()) || len(a.Tariffs) > 0 && !slices.Contains(a.Tariffs, s.tariff) {
 		return btn, false

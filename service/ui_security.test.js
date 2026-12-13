@@ -63,6 +63,13 @@ test("renderMarkdown escapes XSS payloads and blocks javascript: links", () => {
   assert.ok(!esc.includes("<i>literal</i>"));
   assert.ok(esc.includes("*literal*"));
   assert.ok(esc.includes('<span class="var-hl">{constructor}</span>'));
+
+  // Inline Telegram Premium custom emoji syntax renders safely and rejects non-numeric IDs.
+  const prem = K.renderMarkdown('[📱](tg://emoji?id=5399978620808638859)');
+  assert.ok(prem.includes('class="tg-custom-emoji"') && prem.includes('5399978620808638859'));
+  const badPrem = K.renderMarkdown('[📱](tg://emoji?id="onload=alert(1))');
+  assert.ok(!badPrem.includes('class="tg-custom-emoji"'));
+  assert.ok(!badPrem.includes('"onload='));
 });
 
 test("every $(" + '"id"' + ") referenced in UI scripts exists in index.html", () => {

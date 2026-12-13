@@ -2,7 +2,7 @@
 "use strict";
 
 window.MenuTab = (() => {
-  const { $, el, clone, newID, ask, attachment, mediaEditor, markdownToolbar, rowsEditor, setLivePreview } = K;
+  const { $, el, clone, newID, ask, attachment, STYLE_NAMES, emojiInput, mediaEditor, markdownToolbar, rowsEditor, setLivePreview } = K;
 
   // System screens rendered by Mikan (templates live in settings.texts, media in settings.screen_media).
   const SYS_SCREENS = [
@@ -11,7 +11,15 @@ window.MenuTab = (() => {
       name: "Подписка",
       short: "Статус, срок, трафик, новая ссылка",
       tpl: "sub.screen",
-      buttonsNote: "Кнопки «Докупить трафик», «Новая ссылка», «Убрать из бота» и «Назад» создаёт панель Mikan.",
+      buttonsNote: "Настройте подписи, TG Premium эмодзи и цвета системных кнопок этого экрана прямо здесь.",
+      buttons: [
+        { iconKey: "traffic", textKey: "buyTraffic", name: "Докупить трафик" },
+        { iconKey: "buy_device", textKey: "buyDevice", name: "Докупить устройство" },
+        { iconKey: "newlink", name: "Новая ссылка" },
+        { iconKey: "remove", textKey: "removeSub", name: "Убрать из бота" },
+        { iconKey: "subitem", name: "Подписка в списке (переключатель)" },
+        { iconKey: "back", textKey: "back", name: "Назад" },
+      ],
     },
     {
       key: "subs",
@@ -20,14 +28,24 @@ window.MenuTab = (() => {
       tpl: "subs.screen",
       itemTpl: "subs.item",
       itemTitle: "Как выглядит одна подписка в списке",
-      buttonsNote: "Кнопки переключения подписок и «Назад» создаёт панель Mikan. Кнопку «Мои подписки» в главном меню можно добавить вручную (действие «Мои подписки») или оставить автоматической внизу.",
+      buttonsNote: "Настройте иконки и цвета кнопок переключения подписок и «Назад».",
+      buttons: [
+        { iconKey: "subitem", name: "Подписка в списке" },
+        { iconKey: "back", textKey: "back", name: "Назад" },
+      ],
     },
     {
       key: "connect",
       name: "Подключить устройство",
       short: "Инструкция, копирование ссылки и QR",
       tpl: "connect.screen",
-      buttonsNote: "Кнопки «Скопировать ссылку», «QR-код», «Страница подписки» и «Назад» добавляются автоматически.",
+      buttonsNote: "Настройте TG Premium эмодзи, цвета и надписи кнопок экрана подключения.",
+      buttons: [
+        { iconKey: "copy", name: "Скопировать ссылку" },
+        { iconKey: "qr", name: "QR-код" },
+        { iconKey: "app", textKey: "openPage", name: "Открыть страницу подписки" },
+        { iconKey: "back", textKey: "back", name: "Назад" },
+      ],
     },
     {
       key: "devices",
@@ -36,7 +54,12 @@ window.MenuTab = (() => {
       tpl: "devices.screen",
       itemTpl: "devices.item",
       itemTitle: "Как выглядит одно устройство в списке",
-      buttonsNote: "Кнопки отвязки устройств (❌) и «Назад» создаёт панель Mikan.",
+      buttonsNote: "Настройте кнопки отвязки, «Докупить устройство» и «Назад».",
+      buttons: [
+        { iconKey: "device", name: "Устройство в списке (отвязка)" },
+        { iconKey: "buy_device", textKey: "buyDevice", name: "Докупить устройство" },
+        { iconKey: "back", textKey: "back", name: "Назад" },
+      ],
     },
     {
       key: "shop",
@@ -45,14 +68,28 @@ window.MenuTab = (() => {
       tpl: "shop.list",
       itemTpl: "shop.item",
       itemTitle: "Как выглядит один тариф в списке",
-      buttonsNote: "Кнопки тарифов, «Поддержка» и «Назад» создаёт панель Mikan.",
+      buttonsNote: "Настройте кнопки тарифов, «Поддержка» и «Назад».",
+      buttons: [
+        { iconKey: "tariff", name: "Тариф в списке" },
+        { iconKey: "support", textKey: "support", name: "Поддержка" },
+        { iconKey: "back", textKey: "back", name: "Назад" },
+      ],
     },
     {
       key: "tariff",
       name: "Выбранный тариф",
       short: "Выбор срока и способа оплаты тарифа",
       tpl: "shop.tariff",
-      buttonsNote: "Кнопки сроков, провайдеров оплаты и «Назад» создаёт панель Mikan.",
+      buttonsNote: "Настройте кнопки сроков и каждого способа оплаты (свой текст, TG Premium иконка и цвет).",
+      buttons: [
+        { iconKey: "term", name: "Срок тарифа" },
+        { iconKey: "pay_card", textKey: "payCard", name: "Оплата картой / СБП (%s — цена)" },
+        { iconKey: "pay_stars", textKey: "payStars", name: "Оплата Telegram Stars (%s — цена)" },
+        { iconKey: "pay_crypto", textKey: "payCrypto", name: "Оплата криптой (%s — цена)" },
+        { iconKey: "pay", name: "Другой способ оплаты (общий стиль)" },
+        { iconKey: "payurl", textKey: "payButton", name: "Кнопка «Оплатить» в счёте (%s — сумма)" },
+        { iconKey: "back", textKey: "back", name: "Назад" },
+      ],
     },
     {
       key: "traffic",
@@ -61,14 +98,31 @@ window.MenuTab = (() => {
       tpl: "traffic.screen",
       itemTpl: "traffic.item",
       itemTitle: "Как выглядит один пакет трафика",
-      buttonsNote: "Кнопки пакетов трафика и «Назад» создаёт панель Mikan.",
+      buttonsNote: "Настройте кнопки пакетов трафика, оплаты и «Назад».",
+      buttons: [
+        { iconKey: "package", name: "Пакет трафика" },
+        { iconKey: "pay_card", textKey: "payCard", name: "Оплата картой / СБП (%s — цена)" },
+        { iconKey: "pay_stars", textKey: "payStars", name: "Оплата Telegram Stars (%s — цена)" },
+        { iconKey: "pay", name: "Другой способ оплаты (общий стиль)" },
+        { iconKey: "back", textKey: "back", name: "Назад" },
+      ],
     },
     {
       key: "device",
       name: "Докупка устройства",
       short: "Покупка доп. слота устройства",
       tpl: "device.screen",
-      buttonsNote: "Кнопки способов оплаты и «Назад» создаёт панель Mikan (кнопка «Докупить устройство» появляется в «Подписке» и «Устройствах», если тариф разрешает докупку).",
+      buttonsNote: "Настройте саму кнопку «Докупить устройство» (текст, TG Premium иконка, цвет и где показывать), кнопки оплаты и все фразы этого экрана.",
+      buttons: [
+        { iconKey: "buy_device", textKey: "buyDevice", name: "Кнопка «Докупить устройство» (на Подписке и Устройствах)" },
+        { iconKey: "pay_card", textKey: "payCard", name: "Оплата картой / СБП (%s — цена)" },
+        { iconKey: "pay_stars", textKey: "payStars", name: "Оплата Telegram Stars (%s — цена)" },
+        { iconKey: "pay_crypto", textKey: "payCrypto", name: "Оплата криптой (%s — цена)" },
+        { iconKey: "pay", name: "Другой способ оплаты (общий стиль)" },
+        { iconKey: "payurl", textKey: "payButton", name: "Кнопка «Оплатить» в счёте (%s — сумма)" },
+        { iconKey: "back", textKey: "back", name: "Назад" },
+      ],
+      phrases: ["deviceTitle", "deviceNow", "deviceKeep", "deviceUntil", "deviceLeft", "deviceGone", "payHow", "payDevice", "paidDevice"],
     },
   ];
 
@@ -331,10 +385,12 @@ window.MenuTab = (() => {
     ));
   }
 
-  function sysButton(key, label, extra = {}) {
+  function sysButton(key, label, extra = {}, fallbackKey = "") {
     const lookOn = !!(settingsDraft && settingsDraft.look && settingsDraft.look.on);
-    const ic = (lookOn && settingsDraft.look.icons && settingsDraft.look.icons[key]) || {};
-    return { label, icon: ic.id || "", style: ic.style || "", ...extra };
+    const icons = (lookOn && settingsDraft.look.icons) || {};
+    const ic = icons[key] || {};
+    const fb = fallbackKey ? (icons[fallbackKey] || {}) : {};
+    return { label, icon: ic.id || fb.id || "", style: ic.style || fb.style || "", ...extra };
   }
 
   function buildSystemPreview(sys) {
@@ -378,7 +434,7 @@ window.MenuTab = (() => {
       }
       rows.push(
         [sysButton("traffic", texts.buyTraffic || "Докупить трафик", { do: "traffic" })],
-        [sysButton("buy_device", texts.buyDevice || "Докупить устройство", { do: "buy_device" })],
+        ...(settingsDraft && settingsDraft.hide_buy_device_sub ? [] : [[sysButton("buy_device", texts.buyDevice || "📱 Докупить устройство", { do: "buy_device" })]]),
         [sysButton("newlink", "Новая ссылка", { do: "newlink" })],
         [sysButton("remove", texts.removeSub || "Убрать из бота", { do: "remove" })],
         backRow,
@@ -425,7 +481,7 @@ window.MenuTab = (() => {
       rows = [
         [sysButton("device", "❌ iPhone 16 Pro")],
         [sysButton("device", "❌ MacBook Air")],
-        [sysButton("buy_device", texts.buyDevice || "Докупить устройство", { do: "buy_device" })],
+        ...(settingsDraft && settingsDraft.hide_buy_device_devs ? [] : [[sysButton("buy_device", texts.buyDevice || "📱 Докупить устройство", { do: "buy_device" })]]),
         backRow,
       ];
     } else if (sys.key === "shop") {
@@ -493,9 +549,11 @@ window.MenuTab = (() => {
         price: "99 ₽",
         question: texts.payHow || "Как оплатить?",
       };
+      const cardLbl = (texts.payCard || "💳 Картой или СБП — %s").replace("%s", "99 ₽");
+      const starsLbl = (texts.payStars || "⭐ Telegram Stars — %s").replace("%s", "⭐ 60");
       rows = [
-        [sysButton("pay", "💳 Картой или СБП — 99 ₽")],
-        [sysButton("pay", "⭐ Telegram Stars — ⭐ 60")],
+        [sysButton("pay_card", cardLbl, {}, "pay")],
+        [sysButton("pay_stars", starsLbl, {}, "pay")],
         backRow,
       ];
     }
@@ -841,6 +899,118 @@ window.MenuTab = (() => {
         el("small", { class: "muted", text: isMany ? "Пустые поля берут текст и медиа из «1 подписка»." : "Основной вид экрана." }));
     }
 
+    let deviceVisBlock = null;
+    if (sys.key === "device") {
+      const subCb = el("input", { type: "checkbox" });
+      subCb.checked = !settingsDraft.hide_buy_device_sub;
+      subCb.onchange = () => {
+        settingsDraft.hide_buy_device_sub = !subCb.checked;
+        syncPreview();
+        onChange();
+      };
+      const devsCb = el("input", { type: "checkbox" });
+      devsCb.checked = !settingsDraft.hide_buy_device_devs;
+      devsCb.onchange = () => {
+        settingsDraft.hide_buy_device_devs = !devsCb.checked;
+        syncPreview();
+        onChange();
+      };
+      deviceVisBlock = el("div", { class: "subcard stack" },
+        el("b", { class: "small", text: "Где автоматически показывать кнопку «Докупить устройство»" }),
+        el("label", { class: "switch" }, subCb, el("span", { text: "На системном экране «Подписка»" })),
+        el("label", { class: "switch" }, devsCb, el("span", { text: "На системном экране «Устройства»" })),
+        el("small", { class: "muted", text: "Кнопку также можно добавить вручную в любой свой раздел меню (действие «Докупить устройство»)." }));
+    }
+
+    let buttonsBlock = null;
+    if (sys.buttons && sys.buttons.length) {
+      settingsDraft.look = settingsDraft.look || { on: false, strip_emoji: true, emoji: {}, icons: {}, library: [] };
+      settingsDraft.look.icons = settingsDraft.look.icons || {};
+      const rowsBox = el("div", { class: "icons-grid" });
+      const styles = (view && view.styles) || ["", "primary", "success", "danger"];
+
+      for (const spec of sys.buttons) {
+        const curIc = settingsDraft.look.icons[spec.iconKey] || { id: "", style: "" };
+        const swatch = el("span", { class: "swatch " + (curIc.style || "") });
+        const styleSel = el("select", { title: "Цвет кнопки" });
+        for (const s of styles) {
+          styleSel.append(el("option", { value: s, text: STYLE_NAMES[s] || s }));
+        }
+        styleSel.value = curIc.style || "";
+
+        const updateIcon = (idVal, styleVal) => {
+          swatch.className = "swatch " + (styleVal || "");
+          if (idVal || styleVal) {
+            settingsDraft.look.icons[spec.iconKey] = { id: idVal, style: styleVal };
+            if (!settingsDraft.look.on) settingsDraft.look.on = true;
+          } else {
+            delete settingsDraft.look.icons[spec.iconKey];
+          }
+          syncPreview();
+          onChange();
+        };
+        const iconWrap = emojiInput(curIc.id || "", (val) => updateIcon(val, styleSel.value), "TG Premium эмодзи (ID)");
+        styleSel.onchange = () => updateIcon((settingsDraft.look.icons[spec.iconKey]?.id) || "", styleSel.value);
+
+        let textInput = null;
+        if (spec.textKey) {
+          const meta = textMeta(spec.textKey);
+          textInput = el("input", {
+            type: "text",
+            spellcheck: "false",
+            placeholder: (meta && meta.default) || spec.name,
+            value: settingsDraft.texts[spec.textKey] || "",
+          });
+          textInput.oninput = () => {
+            if (textInput.value.trim()) settingsDraft.texts[spec.textKey] = textInput.value;
+            else delete settingsDraft.texts[spec.textKey];
+            syncPreview();
+            onChange();
+          };
+        }
+
+        rowsBox.append(el("div", { class: "sys-btn-row" },
+          el("div", { class: "row between wrap" },
+            el("b", { class: "small", text: spec.name }),
+            spec.iconKey === "buy_device" ? el("span", { class: "badge accent", text: "кнопка входа" }) : null),
+          textInput,
+          el("div", { class: "sys-btn-controls" }, iconWrap, el("div", { class: "row" }, swatch, styleSel))));
+      }
+
+      buttonsBlock = el("div", { class: "subcard stack" },
+        el("div", { class: "row between wrap" },
+          el("b", { text: "Кнопки экрана: текст, TG Premium эмодзи и цвет" }),
+          el("button", { type: "button", class: "btn tiny", text: "Все системные иконки", onclick: onOpenLook })),
+        el("small", { class: "muted", text: sys.buttonsNote }),
+        rowsBox);
+    }
+
+    let phrasesBlock = null;
+    if (sys.phrases && sys.phrases.length) {
+      const phraseItems = sys.phrases.map((k) => textMeta(k)).filter(Boolean);
+      if (phraseItems.length) {
+        const list = el("div", { class: "stack gap-top-sm" });
+        for (const t of phraseItems) {
+          const inp = el("input", {
+            type: "text",
+            spellcheck: "false",
+            placeholder: t.default || "",
+            value: settingsDraft.texts[t.key] || "",
+          });
+          inp.oninput = () => {
+            if (inp.value.trim()) settingsDraft.texts[t.key] = inp.value;
+            else delete settingsDraft.texts[t.key];
+            syncPreview();
+            onChange();
+          };
+          list.append(el("div", { class: "field" }, el("label", { class: "small", text: t.title }), inp));
+        }
+        phrasesBlock = el("details", { class: "subcard" },
+          el("summary", {}, el("b", { text: "Тексты и фразы экрана (" + phraseItems.length + ")" })),
+          list);
+      }
+    }
+
     drawMeta();
 
     wrap.append(el("div", { class: "card" },
@@ -851,6 +1021,7 @@ window.MenuTab = (() => {
         el("div", { class: "row wrap" }, baseBtn, resetBtn)),
       el("div", { class: "stack gap-top" },
         mergeBlock,
+        deviceVisBlock,
         variantBar,
         el("div", { class: "field" },
           el("div", { class: "row between" }, el("label", { text: isMany ? "Текст экрана для 2+ подписок (опционально)" : "Текст экрана (пусто — стандартный Mikan)" }), counter),
@@ -859,9 +1030,8 @@ window.MenuTab = (() => {
           mainMeta.hint ? el("small", { class: "muted", text: mainMeta.hint }) : null),
         itemBlock,
         mediaEditor(mediaHolder, syncMedia),
-        el("div", { class: "subcard row between wrap" },
-          el("small", { class: "muted", text: sys.buttonsNote }),
-          el("button", { type: "button", class: "btn tiny", text: "Иконки кнопок", onclick: onOpenLook })))));
+        buttonsBlock,
+        phrasesBlock)));
   }
 
   function renderEditor() {

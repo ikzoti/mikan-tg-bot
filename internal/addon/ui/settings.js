@@ -46,6 +46,8 @@
       texts: s.texts || {},
       screen_media: screenMedia,
       subs_in_sub: !!s.subs_in_sub,
+      hide_buy_device_sub: !!s.hide_buy_device_sub,
+      hide_buy_device_devs: !!s.hide_buy_device_devs,
       test_chat: Math.trunc(Number(s.test_chat)) || 0,
     };
   }
@@ -101,7 +103,10 @@
       MenuTab.syncPreview();
     } else if (name === "notify") {
       NotifyTab.syncPreview?.();
-    } else if (name === "menu" || name === "look") {
+    } else if (name === "look") {
+      LookTab.syncFromDraft();
+      MenuTab.syncPreview();
+    } else if (name === "menu") {
       MenuTab.syncPreview();
     }
   }
@@ -373,6 +378,11 @@
     const lookPanel = document.querySelector('[data-panel="look"]');
     const emojiBtn = lookPanel && lookPanel.querySelector('.subtab[data-subtab="emoji"]');
     if (emojiBtn) emojiBtn.click();
+    const det = $("sys-icons-details");
+    if (det) {
+      det.open = true;
+      det.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
   });
   NotifyTab.init(updateSavebar);
   BroadcastTab.init();

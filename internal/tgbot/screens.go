@@ -128,8 +128,10 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		if offers := b.packageOffers(ctx, u.ID); len(offers) > 0 {
 			rows = append(rows, []tgate.Button{{Text: w.buyTraffic, CallbackData: "x"}})
 		}
-		if _, _, ok := b.deviceOffer(ctx, u.ID); ok {
-			rows = append(rows, []tgate.Button{{Text: w.buyDevice, CallbackData: "e"}})
+		if !b.hideBuyDeviceSub() {
+			if _, _, ok := b.deviceOffer(ctx, u.ID); ok {
+				rows = append(rows, []tgate.Button{{Text: w.buyDevice, CallbackData: "e"}})
+			}
 		}
 		if newLink != nil {
 			rows = append(rows, []tgate.Button{*newLink})
@@ -446,8 +448,10 @@ func (b *Bot) devices(ctx context.Context, w *words, u db.User, cmd string, id i
 		}
 		lines = append(lines, "", html.EscapeString(strings.Join(note, " ")))
 	}
-	if _, _, ok := b.deviceOffer(ctx, u.ID); ok {
-		rows = append(rows, []tgate.Button{{Text: w.buyDevice, CallbackData: "e:d"}})
+	if !b.hideBuyDeviceDevs() {
+		if _, _, ok := b.deviceOffer(ctx, u.ID); ok {
+			rows = append(rows, []tgate.Button{{Text: w.buyDevice, CallbackData: "e:d"}})
+		}
 	}
 	if text, ok := b.devicesTextWithCount(ctx, w, u, pageDevs, start, len(devs), devLabel, used, rules, waiting, notice, now); ok {
 		return text, &tgate.Keyboard{InlineKeyboard: append(rows, back)}

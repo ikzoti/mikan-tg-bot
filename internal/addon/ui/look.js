@@ -139,8 +139,15 @@ window.LookTab = (() => {
       styleSel.value = cur.style || "";
       const update = (idVal, styleVal) => {
         swatch.className = "swatch " + (styleVal || "");
-        if (idVal || styleVal) draft.look.icons[b.key] = { id: idVal, style: styleVal };
-        else delete draft.look.icons[b.key];
+        if (idVal || styleVal) {
+          draft.look.icons[b.key] = { id: idVal, style: styleVal };
+          if (!draft.look.on) {
+            draft.look.on = true;
+            $("look-on").checked = true;
+          }
+        } else {
+          delete draft.look.icons[b.key];
+        }
         onChange();
       };
       const iconWrap = emojiInput(cur.id || "", (val) => update(val, styleSel.value), "ID эмодзи");
@@ -311,5 +318,13 @@ window.LookTab = (() => {
     renderTexts();
   }
 
-  return { init, bindDraft, updateView };
+  function syncFromDraft() {
+    if (!draft) return;
+    $("look-on").checked = !!draft.look.on;
+    $("look-strip").checked = !!draft.look.strip_emoji;
+    renderSystemIcons();
+    renderTexts();
+  }
+
+  return { init, bindDraft, updateView, syncFromDraft };
 })();

@@ -468,3 +468,8 @@ details[open] > summary::before { transform: rotate(90deg); }
 }
 .ask-box { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 3px 8px; border-radius: 10px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; font-weight: 600; }
 .sys-screens-sep { padding-top: 16px; border-top: 1px solid var(--hairline); }
+.sys-btn-row { display: flex; flex-direction: column; gap: 6px; padding: 9px 0; border-top: 1px solid var(--hairline); }
+.sys-btn-row:first-child { border-top: 0; padding-top: 2px; }
+.sys-btn-controls { display: grid; grid-template-columns: minmax(150px, 1.1fr) 136px; gap: 8px; align-items: center; }
+@media (max-width: 640px) { .sys-btn-controls { grid-template-columns: 1fr; } }
+.tg-custom-emoji { display: inline-block; padding: 0 3px; border-radius: 5px; background: var(--accent-soft, rgba(124, 92, 255, 0.16)); }

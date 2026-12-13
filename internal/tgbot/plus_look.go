@@ -219,8 +219,11 @@ func (b *Bot) dress(method string, body []byte) ([]byte, bool) {
 		for _, r := range rows {
 			row, _ := r.([]any)
 			for _, x := range row {
-				if btn, ok := x.(map[string]any); ok && dressButton(btn, lc.key(btn), set) {
-					changed = true
+				if btn, ok := x.(map[string]any); ok {
+					primary, fallback := lc.keys(btn)
+					if dressButton(btn, primary, fallback, set) {
+						changed = true
+					}
 				}
 			}
 		}
@@ -245,16 +248,34 @@ func (b *Bot) dress(method string, body []byte) ([]byte, bool) {
 	return out, true
 }
 
-func dressButton(btn map[string]any, key string, set *plus.Settings) bool {
-	ic, ok := set.Look.Icons[key]
-	if key == "" || !ok {
-		return false
+func dressButton(btn map[string]any, primary, fallback string, set *plus.Settings) bool {
+	var ic plus.Icon
+	if primary != "" {
+		ic = set.Look.Icons[primary]
+	}
+	if fallback != "" && fallback != primary {
+		if fb, ok := set.Look.Icons[fallback]; ok {
+			if ic.ID == "" {
+				ic.ID = fb.ID
+			}
+			if ic.Style == "" {
+				ic.Style = fb.Style
+			}
+		}
 	}
 	changed := false
 	_, ownIcon := btn["icon_custom_emoji_id"]
 	_, ownStyle := btn["style"]
 	if ownIcon {
 		ic.ID = ""
+		if set.Look.StripEmoji {
+			if t, _ := btn["text"].(string); t != "" {
+				if s := StripLeadingEmoji(t); s != "" && s != t {
+					btn["text"] = s
+					changed = true
+				}
+			}
+		}
 	}
 	if ownStyle {
 		ic.Style = ""
@@ -286,21 +307,55 @@ var codeKeys = map[string]string{
 	"py": "pay", "pn": "pay", "tp": "pay", "xp": "pay",
 }
 
+func payProviderKey(cmd, arg string) string {
+	prov := arg
+	switch cmd {
+	case "ep":
+		// ep:<userID>:<provider>[:d] or legacy ep:<provider>
+		if _, rest, ok := strings.Cut(arg, ":"); ok {
+			prov = rest
+			if p, _, hasTail := strings.Cut(rest, ":"); hasTail {
+				prov = p
+			}
+		}
+	case "py", "pn", "xp":
+		_, prov, _ = strings.Cut(arg, ":")
+	case "tp":
+		prov = arg
+	default:
+		return ""
+	}
+	switch prov {
+	case "y":
+		return "pay_card"
+	case "s":
+		return "pay_stars"
+	case "c":
+		return "pay_crypto"
+	}
+	return ""
+}
+
 func (lc *lookCtx) key(btn map[string]any) string {
+	k, _ := lc.keys(btn)
+	return k
+}
+
+func (lc *lookCtx) keys(btn map[string]any) (string, string) {
 	text, _ := btn["text"].(string)
 	w := lc.w
 	switch text {
 	case w.back:
-		return "back"
+		return "back", ""
 	case w.cancel, w.transferDeny:
-		return "cancel"
+		return "cancel", ""
 	case w.channelJoin:
-		return "channel"
+		return "channel", ""
 	case w.channelCheck:
-		return "check"
+		return "check", ""
 	}
 	if _, ok := btn["copy_text"].(map[string]any); ok {
-		return "copy"
+		return "copy", ""
 	}
 	if cb, ok := btn["callback_data"].(string); ok {
 		cb = strings.TrimPrefix(cb, freshCode+":")
@@ -310,34 +365,39 @@ func (lc *lookCtx) key(btn map[string]any) string {
 		cmd, arg, _ := strings.Cut(cb, ":")
 		switch cmd {
 		case "p":
-			return "page:" + arg
+			return "page:" + arg, ""
 		case "t", "tn":
 			if strings.Contains(arg, ".") {
-				return "term"
+				return "term", ""
 			}
-			return "tariff"
+			return "tariff", ""
+		case "ep", "py", "pn", "tp", "xp":
+			if pk := payProviderKey(cmd, arg); pk != "" {
+				return pk, "pay"
+			}
+			return "pay", ""
 		}
-		return codeKeys[cmd]
+		return codeKeys[cmd], ""
 	}
 	if u, ok := btn["url"].(string); ok {
 		payPrefix := strings.TrimSpace(strings.SplitN(w.payButton, "%", 2)[0])
 		switch {
 		case u == lc.support:
-			return "support"
+			return "support", ""
 		case lc.urls[u] != "":
-			return "btn:" + lc.urls[u]
+			return "btn:" + lc.urls[u], ""
 		case payPrefix != "" && strings.HasPrefix(text, payPrefix):
-			return "payurl"
+			return "payurl", ""
 		}
-		return ""
+		return "", ""
 	}
 	if wa, ok := btn["web_app"].(map[string]any); ok {
 		if u, _ := wa["url"].(string); strings.HasSuffix(u, "#promocodes") {
-			return "promo"
+			return "promo", ""
 		}
-		return "app"
+		return "app", ""
 	}
-	return ""
+	return "", ""
 }
 
 func StripLeadingEmoji(s string) string {

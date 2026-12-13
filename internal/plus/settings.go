@@ -34,11 +34,13 @@ var SystemScreenMediaKeys = map[string]string{
 type Settings struct {
 	Look        Look              `json:"look"`
 	Guard       guard.Config      `json:"guard"`
-	Texts       map[string]string `json:"texts"`
-	ScreenMedia map[string]Media  `json:"screen_media,omitempty"`
-	SubsInSub   bool              `json:"subs_in_sub,omitempty"`
-	TestChat    int64             `json:"test_chat,omitempty"`
-	Saved       int64             `json:"saved"`
+	Texts             map[string]string `json:"texts"`
+	ScreenMedia       map[string]Media  `json:"screen_media,omitempty"`
+	SubsInSub         bool              `json:"subs_in_sub,omitempty"`
+	HideBuyDeviceSub  bool              `json:"hide_buy_device_sub,omitempty"`
+	HideBuyDeviceDevs bool              `json:"hide_buy_device_devs,omitempty"`
+	TestChat          int64             `json:"test_chat,omitempty"`
+	Saved             int64             `json:"saved"`
 }
 
 // Look controls button icons/colours, inline emoji replacements, and the emoji library.
@@ -94,7 +96,10 @@ var Buttons = []Button{
 	bt("free", "Бесплатный тариф", "бесплатный план"),
 	bt("tariff", "Тариф в списке", "выбор тарифа"),
 	bt("term", "Срок тарифа", "выбор срока"),
-	bt("pay", "Способ оплаты", "выбор провайдера"),
+	bt("pay", "Способ оплаты (общий)", "выбор провайдера по умолчанию"),
+	bt("pay_card", "Оплата картой / СБП", "кнопка оплаты картой или СБП"),
+	bt("pay_stars", "Оплата Telegram Stars", "кнопка оплаты звёздами Telegram"),
+	bt("pay_crypto", "Оплата криптой", "кнопка оплаты криптовалютой"),
 	bt("payurl", "Оплатить", "ссылка оплаты"),
 	bt("traffic", "Докупить трафик", "пакеты трафика"),
 	bt("buy_device", "Докупить устройство", "дополнительный слот устройства"),
