@@ -498,7 +498,7 @@ func TestReplaceMenuFallsBackToTextOnTelegramMediaError(t *testing.T) {
 
 	page := menuPage{
 		text:  "<b>Подписка «admin»</b>",
-		media: &plus.Media{Kind: "photo", Source: "https://ibb.co/R4Q80VTh"},
+		media: &plus.Media{Kind: "photo", Source: "https://127.0.0.1/blocked.jpg"},
 		kb:    &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: "admin ✓", CallbackData: "su:1"}}}},
 	}
 	if err := bot.replaceMenu(context.Background(), client, 100, page); err != nil {

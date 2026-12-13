@@ -38,6 +38,11 @@ type Client struct {
 	// Telegram refused.
 	decorate func(method string, body []byte) ([]byte, bool)
 	refused  func(method string, err error)
+	// plus: bounded URL -> Telegram file_id cache and SSRF-safe media fetcher (media_upload.go).
+	mediaMu  sync.Mutex
+	mediaIDs map[string]string
+	mediaSem chan struct{}
+	mediaHC  *http.Client
 }
 
 // callTimeout is a call's time, getUpdates apart. Telegram answers in a fraction of it;
@@ -264,11 +269,19 @@ type Chat struct {
 	Type string `json:"type"`
 }
 
+type FileRef struct {
+	FileID string `json:"file_id"`
+}
+
 type Message struct {
-	MessageID int64  `json:"message_id"`
-	From      *User  `json:"from"`
-	Chat      Chat   `json:"chat"`
-	Text      string `json:"text"`
+	MessageID int64     `json:"message_id"`
+	From      *User     `json:"from"`
+	Chat      Chat      `json:"chat"`
+	Text      string    `json:"text"`
+	Photo     []FileRef `json:"photo,omitempty"`
+	Video     *FileRef  `json:"video,omitempty"`
+	Animation *FileRef  `json:"animation,omitempty"`
+	Document  *FileRef  `json:"document,omitempty"`
 	// SuccessfulPayment: a Stars invoice was paid (a service message from Telegram).
 	SuccessfulPayment *SuccessfulPayment `json:"successful_payment"`
 	// RefundedPayment: a Stars payment was refunded (a service message from Telegram).

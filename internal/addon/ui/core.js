@@ -382,28 +382,39 @@ window.K = (() => {
     return m.media || (m.photo ? { kind: "photo", source: m.photo } : null);
   }
 
-  const NON_DIRECT_MEDIA_RE = /^https?:\/\/(?:www\.)?(?:ibb\.co\/|imgur\.com\/(?:a\/|gallery\/|[a-zA-Z0-9]+$)|prnt\.sc\/|t\.me\/|postimg\.cc\/|yapx\.ru\/|disk\.yandex\.|drive\.google\.com\/)/i;
+  const PHOTO_PAGE_HOST_RE = /^https?:\/\/(?:www\.)?(?:ibb\.co\/|imgur\.com\/(?:a\/|gallery\/|[a-zA-Z0-9]+$)|prnt\.sc\/|postimg\.cc\/|yapx\.ru\/)/i;
+  const NON_DIRECT_MEDIA_RE = /^https?:\/\/(?:www\.)?(?:t\.me\/|disk\.yandex\.|drive\.google\.com\/)/i;
 
   function mediaEditor(m, changed) {
     const cur = attachment(m);
     const kind = el("select", { "aria-label": "Тип вложения" }, el("option", { value: "", text: "Без вложения" }));
     for (const [k, label] of Object.entries(MEDIA_NAMES)) kind.append(el("option", { value: k, text: label }));
     kind.value = cur?.kind || "";
-    const src = el("input", { type: "text", spellcheck: "false", placeholder: "Прямая ссылка https://… (.jpg/.png) или Telegram file_id", value: cur?.source || "" });
+    const src = el("input", { type: "text", spellcheck: "false", placeholder: "Ссылка https://… или Telegram file_id", value: cur?.source || "" });
     src.hidden = !kind.value;
-    const warn = el("small", {
-      class: "muted",
-      style: "color:var(--warn)",
-      text: "Похоже, это ссылка на веб-страницу, а не прямой файл (например, для ImgBB нужна прямая ссылка https://i.ibb.co/…/image.png, либо Telegram file_id). Telegram может отклонить такую ссылку.",
-    });
-    const updateWarn = () => {
+    const hint = el("small", { class: "muted" });
+    const updateHint = () => {
       const v = src.value.trim();
-      warn.hidden = !kind.value || !NON_DIRECT_MEDIA_RE.test(v);
+      if (!kind.value || !v) {
+        hint.hidden = true;
+        return;
+      }
+      if (NON_DIRECT_MEDIA_RE.test(v)) {
+        hint.hidden = false;
+        hint.style.color = "var(--warn)";
+        hint.textContent = "Эта ссылка ведёт на страницу сервиса, а не на файл — Telegram не сможет загрузить её напрямую. Лучше использовать прямую ссылку на картинку или Telegram file_id.";
+      } else if (kind.value === "photo" && PHOTO_PAGE_HOST_RE.test(v)) {
+        hint.hidden = false;
+        hint.style.color = "";
+        hint.textContent = "Если Telegram не сможет скачать картинку с фотохостинга напрямую, бот сам подгрузит её и закэширует в Telegram.";
+      } else {
+        hint.hidden = true;
+      }
     };
-    updateWarn();
+    updateHint();
     const sync = () => {
       src.hidden = !kind.value;
-      updateWarn();
+      updateHint();
       delete m.photo;
       if (kind.value) m.media = { kind: kind.value, source: src.value.trim() };
       else delete m.media;
@@ -411,7 +422,7 @@ window.K = (() => {
     };
     kind.onchange = sync;
     src.oninput = sync;
-    return el("div", { class: "field" }, el("label", { text: "Медиа-вложение (опционально)" }), el("div", { class: "row" }, kind, src), warn);
+    return el("div", { class: "field" }, el("label", { text: "Медиа-вложение (опционально)" }), el("div", { class: "row" }, kind, src), hint);
   }
 
   // Reusable Button Rows Editor (Mikan horizontal row geometry + swatches + collapsible conditions)
