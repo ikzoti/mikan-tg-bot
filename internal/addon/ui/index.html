@@ -302,14 +302,14 @@
 
       <div class="subpanel" data-subpanel="texts" hidden>
         <div class="card">
-          <div class="row between wrap">
+          <div class="card-head">
             <div>
               <h2>Системные фразы и статусы</h2>
               <p class="hint">Надписи кнопок, статусы подписки, сообщения об оплате и ошибках. Полные экраны (Подписка, Подключение, Устройства, Магазин) и их медиа настраиваются в «Меню и экраны».</p>
             </div>
-            <button type="button" class="btn small" id="goto-sys-screens">Открыть системные экраны</button>
+            <button type="button" class="btn small" id="goto-sys-screens" style="flex-shrink:0">Системные экраны</button>
           </div>
-          <input autocomplete="off" type="text" id="texts-search" class="narrow-input gap-top-sm" placeholder="Поиск по фразам (Устройства, Назад, пробный)…" disabled>
+          <input autocomplete="off" type="text" id="texts-search" class="narrow-input gap-top" placeholder="Поиск по фразам (Устройства, Назад, пробный)…" disabled>
           <div id="texts-list" class="gap-top-sm"></div>
         </div>
       </div>

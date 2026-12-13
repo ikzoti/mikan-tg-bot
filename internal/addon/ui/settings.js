@@ -301,6 +301,7 @@
   bindApp({
     getView: () => view,
     getMenu: () => MenuTab.getDraft(),
+    getSettings: () => draftSettings,
     getLibrary: () => (draftSettings && draftSettings.look && draftSettings.look.library) || [],
     getTestChat: () => (draftSettings && draftSettings.test_chat) || 0,
     onDirty: updateSavebar,

@@ -150,11 +150,18 @@ window.K = (() => {
 
   // Exact XSS-safe Markdown preview matching Go's internal/tgbot/markdown.go:
   // **bold**, *italic*, _italic_, __underline__, ~~strike~~, ||spoiler||, `code`, ```block```, > quote, # heading, [label](url).
+  function fillVarsHTML(s, sampleVars) {
+    return s.replace(/\{([a-z0-9_]+)\}/g, (m, k) => {
+      if (sampleVars && sampleVars[k] != null) return escHTML(sampleVars[k]);
+      return `<span class="var-hl">${m}</span>`;
+    });
+  }
+
   function renderInline(src, sampleVars) {
     const codeTokens = [];
     let s = escHTML(src);
     s = s.replace(/`([^`\n]+)`/g, (_, inner) => {
-      const idx = codeTokens.push(`<code>${inner}</code>`) - 1;
+      const idx = codeTokens.push(`<code>${fillVarsHTML(inner, sampleVars)}</code>`) - 1;
       return `\u0000CODE${idx}\u0000`;
     });
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|tg:\/\/[^\s)]+)\)/g, (_, label, href) => {
@@ -166,10 +173,7 @@ window.K = (() => {
     s = s.replace(/\|\|(.+?)\|\|/g, '<span class="tg-spoiler" title="Спойлер (наведите)">$1</span>');
     s = s.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, "$1<i>$2</i>");
     s = s.replace(/(^|[^\w_])_([^_\n]+)_(?!_)/g, "$1<i>$2</i>");
-    s = s.replace(/\{([a-z0-9_]+)\}/g, (m, k) => {
-      if (sampleVars && sampleVars[k] != null) return escHTML(sampleVars[k]);
-      return `<span class="var-hl">${m}</span>`;
-    });
+    s = fillVarsHTML(s, sampleVars);
     return s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)]);
   }
 
@@ -214,6 +218,7 @@ window.K = (() => {
   let appCtx = {
     getView: () => null,
     getMenu: () => null,
+    getSettings: () => null,
     getLibrary: () => [],
     getTestChat: () => 0,
     onDirty: () => {},
@@ -549,9 +554,16 @@ window.K = (() => {
     bubble.append(body);
 
     const lib = appCtx.getLibrary() || [];
+    const stripEmoji = Boolean(appCtx.getSettings()?.look?.strip_emoji);
     const iconChar = (id) => {
       const found = lib.find((x) => x.id === id);
       return found && found.char ? found.char : "◆";
+    };
+    const displayLabel = (label, hasIcon) => {
+      const raw = label || "…";
+      if (!hasIcon || !stripEmoji) return raw;
+      const stripped = raw.replace(/^[\p{Extended_Pictographic}\u2600-\u27BF\u2B00-\u2BFF\u2300-\u23FF\u2190-\u21FF\u200D\uFE0E\uFE0F\u20E3]+\s*/u, "");
+      return stripped || raw;
     };
 
     const kb = el("div", { class: "tg-kb" });
@@ -572,7 +584,7 @@ window.K = (() => {
           class: "tg-btn " + (b.style || "") + (clickable ? " clickable" : ""),
           title: navScreen ? "Нажмите, чтобы перейти в раздел «" + b.to + "»" : navSys ? "Нажмите, чтобы открыть системный экран" : (b.do || ""),
           onclick: navScreen ? () => onNavigate(b.to) : navSys ? () => onSystemAction(b.do, false) : null,
-        }, b.icon ? el("span", { class: "tg-icon-dot", text: iconChar(b.icon) }) : null, b.label || "…");
+        }, b.icon ? el("span", { class: "tg-icon-dot", text: iconChar(b.icon) }) : null, displayLabel(b.label, Boolean(b.icon)));
         line.append(btn);
       }
       if (line.childElementCount) kb.append(line);
