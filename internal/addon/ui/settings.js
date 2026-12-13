@@ -263,6 +263,7 @@
     } finally {
       saving = false;
       $("save-btn").disabled = false;
+      updateSavebar();
     }
   }
 

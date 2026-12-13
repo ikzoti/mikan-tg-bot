@@ -212,8 +212,8 @@ details summary::-webkit-details-marker { display: none; }
 .text-row { padding: 8px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 5px; }
 .text-row:first-of-type { margin-top: 8px; }
 
-/* Savebar */
+/* Savebar & Floating Toast */
 .savebar { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); width: min(680px, calc(100% - 28px)); z-index: 150; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--radius); background: var(--surface); backdrop-filter: blur(14px); border: 1px solid var(--accent); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22); }
-.toast { color: var(--good); font-weight: 600; font-size: 13px; }
+.toast { position: fixed; right: 18px; bottom: 72px; z-index: 180; padding: 8px 14px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--good); color: var(--good); font-weight: 600; font-size: 13px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24); backdrop-filter: blur(12px); }
 .foot { margin-top: 24px; text-align: right; }
 .ask-box { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px; background: var(--warn-soft); font-size: 12.5px; }
