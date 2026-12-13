@@ -77,6 +77,7 @@ type Deps struct {
 	Stats           *plus.Stats
 	BuiltinDefaults func(ctx context.Context) map[string]string
 	PanelNotify     func(ctx context.Context) map[string]bool
+	Brand           func(ctx context.Context) string
 	GuardMetrics    func() guard.Metrics
 }
 
@@ -223,6 +224,7 @@ type statusView struct {
 	HookReady        bool                  `json:"hook_ready"`
 	HookTypes        []string              `json:"hook_types"`
 	Version          string                `json:"version"`
+	Brand            string                `json:"brand,omitempty"`
 	Loaded           bool                  `json:"loaded"`
 	Settings         *plus.Settings        `json:"settings"`
 	Defaults         plus.Settings         `json:"defaults"`
@@ -282,6 +284,11 @@ func status(ctx context.Context, d Deps) statusView {
 		cfg, _ := d.Connection.Get(ctx)
 		v.SDKReady = cfg.Key != ""
 		v.HookReady = cfg.Secret != ""
+	}
+	if d.Brand != nil && v.SDKReady {
+		bctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		v.Brand = strings.TrimSpace(d.Brand(bctx))
+		cancel()
 	}
 	if d.Texts != nil {
 		v.Texts = d.Texts()

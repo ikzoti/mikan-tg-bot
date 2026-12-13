@@ -114,6 +114,7 @@ func (a *addon) plus(ac access, page pageConf, sock string) {
 		Stats:           ex.Stats,
 		BuiltinDefaults: a.bot.BuiltinDefaults,
 		PanelNotify:     a.bot.PanelNotify,
+		Brand:           a.backend.Brand,
 		GuardMetrics:    a.bot.Guard().Snapshot,
 	}
 	a.extra = append(a.extra, func(ctx context.Context) {

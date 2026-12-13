@@ -2,7 +2,7 @@
 "use strict";
 
 window.NotifyTab = (() => {
-  const { $, el, clone, newID, ask, tariffChips, messageEditor, statsText } = K;
+  const { $, el, clone, newID, ask, attachment, tariffChips, messageEditor, setLivePreview, statsText } = K;
 
   let view = null;
   let saved = null;
@@ -63,7 +63,21 @@ window.NotifyTab = (() => {
         const st = statsText("m." + meta.key);
 
         const head = el("div", { class: "row between wrap", style: "cursor:pointer", onclick: () => {
-          if (openBuiltins.has(meta.key)) openBuiltins.delete(meta.key); else openBuiltins.add(meta.key);
+          if (openBuiltins.has(meta.key)) {
+            openBuiltins.delete(meta.key);
+          } else {
+            openBuiltins.add(meta.key);
+            const pvText = cur.mode === "own" ? (cur.message?.text || "") : ((view.builtin_defaults || {})[meta.key] || "");
+            const pvRows = cur.mode === "own" ? (cur.message?.rows || []) : [];
+            setLivePreview({
+              subtitle: meta.name + " · с примером данных",
+              tip: cur.mode === "off" ? "Это уведомление сейчас выключено." : "Так уведомление придёт подписчику в Telegram.",
+              text: pvText,
+              rows: pvRows,
+              media: cur.mode === "own" ? attachment(cur.message || {}) : null,
+              sim: { status: "", tariff: "", sample: true },
+            });
+          }
           renderBuiltins();
         } },
           el("div", {},
@@ -74,7 +88,7 @@ window.NotifyTab = (() => {
         const card = el("div", { class: "subcard" }, head);
         if (isOpen) {
           const sel = el("select");
-          for (const [v, t] of [["", "Стандартное сообщение mikan"], ["own", "Своё сообщение (Markdown + кнопки)"], ["off", "Не отправлять"]]) {
+          for (const [v, t] of [["", "Стандартное сообщение Mikan"], ["own", "Своё сообщение (Markdown + кнопки)"], ["off", "Не отправлять"]]) {
             sel.append(el("option", { value: v, text: t }));
           }
           sel.value = cur.mode || "";
@@ -132,7 +146,19 @@ window.NotifyTab = (() => {
       toggle.onchange = () => { r.on = toggle.checked; onChange(); renderRules(); };
 
       const head = el("div", { class: "row between wrap", style: "cursor:pointer", onclick: () => {
-        if (openRules.has(r.id)) openRules.delete(r.id); else openRules.add(r.id);
+        if (openRules.has(r.id)) {
+          openRules.delete(r.id);
+        } else {
+          openRules.add(r.id);
+          setLivePreview({
+            subtitle: (r.name || "Автосообщение") + " · с примером данных",
+            tip: "Предпросмотр автосообщения.",
+            text: r.message?.text || "",
+            rows: r.message?.rows || [],
+            media: attachment(r.message || {}),
+            sim: { status: "", tariff: "", sample: true },
+          });
+        }
         renderRules();
       } },
         el("div", { class: "row wrap" },
@@ -235,7 +261,19 @@ window.NotifyTab = (() => {
       const st = statsText("h." + typ);
 
       const head = el("div", { class: "row between wrap", style: "cursor:pointer", onclick: () => {
-        if (openHooks.has(typ)) openHooks.delete(typ); else openHooks.add(typ);
+        if (openHooks.has(typ)) {
+          openHooks.delete(typ);
+        } else {
+          openHooks.add(typ);
+          setLivePreview({
+            subtitle: meta.name + " · с примером данных",
+            tip: "Предпросмотр реакции на событие " + typ + ".",
+            text: cur.message?.text || "",
+            rows: cur.message?.rows || [],
+            media: attachment(cur.message || {}),
+            sim: { status: "", tariff: "", sample: true },
+          });
+        }
         renderHooks();
       } },
         el("div", {},

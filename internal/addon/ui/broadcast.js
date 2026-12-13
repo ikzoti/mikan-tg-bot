@@ -80,8 +80,10 @@ window.BroadcastTab = (() => {
     const active = j && (j.state === "running" || j.state === "scheduled");
     $("bc-busy").hidden = !active;
     const startBtn = $("bc-start");
-    startBtn.disabled = !!active || !view || !view.holder;
-    startBtn.title = (!view || view.holder) ? "" : "Сначала нажмите «Отдать бота» в разделе «Аддоны» панели Mikan";
+    const noHolder = !!(view && !view.holder);
+    startBtn.disabled = !!active || !view || noHolder;
+    startBtn.title = noHolder ? "Сначала нажмите «Отдать бота» в разделе «Аддоны» панели Mikan" : "";
+    $("bc-holder-hint").hidden = !noHolder;
     clearTimeout(pollTimer);
     if (j && j.state === "running" && isVisible()) {
       pollTimer = setTimeout(() => { if (isVisible()) load(); }, 3000);
@@ -238,7 +240,7 @@ window.BroadcastTab = (() => {
     }
     if (!msgMounted) {
       msgMounted = true;
-      $("bc-msg").replaceChildren(messageEditor(msg, () => {}, null, "Рассылка"));
+      $("bc-msg").replaceChildren(messageEditor(msg, () => {}, null, "Рассылка", { hidePreviewBtn: true }));
     }
     renderAll(isVisible());
   }

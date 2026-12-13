@@ -226,7 +226,7 @@ window.K = (() => {
     const list = [...new Set([...(allTariffs || []), ...(selected || [])])];
     const box = el("div", { class: "chip-group" });
     if (!list.length) {
-      box.append(el("span", { class: "muted small", text: "Тарифы появятся после подключения SDK." }));
+      box.append(el("span", { class: "muted small", text: "Тарифы появятся после подключения к API панели." }));
       return box;
     }
     let current = new Set(selected || []);
@@ -526,10 +526,10 @@ window.K = (() => {
     if (media) bubble.append(el("div", { class: "tg-media-tag", text: "📎 " + (MEDIA_NAMES[media.kind] || "Медиа") }));
     const body = el("div", { class: "tg-text" });
     const sampleVars = sim && sim.sample ? {
-      brand: "MyVPN",
-      first_name: "Алексей",
-      name: "alex_main",
-      tariff: sim.tariff || "Standard",
+      brand: (appCtx.getView()?.brand) || "Мой VPN",
+      first_name: "Анна",
+      name: "Основная",
+      tariff: sim.tariff || ((appCtx.getView()?.tariffs || [])[0]) || "Стандарт",
       state: sim.status === "expired" ? "⛔️ Подписка закончилась" : "✅ Работает",
       term: sim.status === "expired" ? "истекла" : "до 12 янв 2027 · осталось 30 дней",
       until: "12 янв 2027",
@@ -603,7 +603,7 @@ window.K = (() => {
   }
 
   // Reusable Message Editor (full-width in center column; live-updates the sticky right preview)
-  function messageEditor(m, changed, varKeys, previewTitle = "Сообщение") {
+  function messageEditor(m, changed, varKeys, previewTitle = "Сообщение", opts = {}) {
     m.rows = m.rows || [];
     const ta = el("textarea", { rows: "5", spellcheck: "false", placeholder: "Введите текст сообщения…" });
     ta.value = m.text || "";
@@ -634,7 +634,7 @@ window.K = (() => {
     ta.addEventListener("focus", syncRightPreview);
 
     const testBtn = el("button", { type: "button", class: "btn small", text: "Отправить себе" });
-    const pvBtn = el("button", { type: "button", class: "btn small", text: "Показать в превью", onclick: syncRightPreview });
+    const pvBtn = opts.hidePreviewBtn ? null : el("button", { type: "button", class: "btn small", text: "Показать в превью", onclick: syncRightPreview });
     const testStatus = el("small", { class: "muted" });
     testBtn.onclick = async () => {
       const chat = Number(appCtx.getTestChat());

@@ -162,7 +162,7 @@ window.LookTab = (() => {
         const isTpl = !!t.base;
         const isLong = isTpl || (t.default || "").length > 70 || (t.default || "").includes("\n");
         const input = isLong
-          ? el("textarea", { rows: String(isTpl ? 5 : 2), spellcheck: "false", placeholder: t.default || "Пусто — стандартный вид mikan" })
+          ? el("textarea", { rows: String(isTpl ? 5 : 2), spellcheck: "false", placeholder: t.default || "Пусто — стандартный текст Mikan" })
           : el("input", { type: "text", spellcheck: "false", placeholder: t.default || "" });
         input.value = val;
         input.dataset.key = t.key;
@@ -186,7 +186,7 @@ window.LookTab = (() => {
           input,
           t.vars ? el("small", { class: "muted", text: "Переменные: " + t.vars }) : null,
           t.hint ? el("small", { class: "muted", text: t.hint }) : null,
-          isTpl ? el("div", {}, el("button", { type: "button", class: "btn tiny", text: "Взять за основу шаблон mikan", onclick: () => setVal(t.base) })) : null);
+          isTpl ? el("div", {}, el("button", { type: "button", class: "btn tiny", text: "Взять за основу шаблон Mikan", onclick: () => setVal(t.base) })) : null);
         det.append(row);
       }
       box.append(det);
@@ -202,6 +202,7 @@ window.LookTab = (() => {
       btn.onclick = () => {
         for (const b of panel.querySelectorAll(".subtab")) b.classList.toggle("active", b === btn);
         for (const p of panel.querySelectorAll(".subpanel")) p.hidden = p.dataset.subpanel !== btn.dataset.subtab;
+        $("texts-count").hidden = btn.dataset.subtab !== "texts";
       };
     }
     $("look-on").onchange = () => { draft.look.on = $("look-on").checked; onChange(); };

@@ -8,6 +8,8 @@
   let savedSettings = null;
   let draftSettings = null;
   let saving = false;
+  let activeTab = "menu";
+  let initialTabPicked = false;
 
   function normalizeSettings(raw) {
     const s = clone(raw || {});
@@ -55,11 +57,15 @@
   }
 
   function showTab(name) {
+    activeTab = name;
     for (const b of document.querySelectorAll('.tabs [role="tab"]')) {
       b.setAttribute("aria-selected", String(b.dataset.tab === name));
     }
     for (const p of document.querySelectorAll(".tab-panel")) {
       p.hidden = p.dataset.panel !== name;
+    }
+    if (view) {
+      $("setup-banner").hidden = !!view.sdk_ready || activeTab === "settings";
     }
     if (name === "broadcast") {
       BroadcastTab.load();
@@ -79,7 +85,7 @@
       pill.textContent = "Нет связи с KV";
     } else if (!v.sdk_ready) {
       pill.className = "pill warn";
-      pill.textContent = "Ожидает SDK";
+      pill.textContent = "Нет подключения";
     } else if (!v.holder) {
       pill.className = "pill warn";
       pill.textContent = "Бот у другого аддона";
@@ -89,7 +95,7 @@
     }
 
     $("holder-banner").hidden = !!v.holder;
-    $("setup-banner").hidden = !!v.sdk_ready;
+    $("setup-banner").hidden = !!v.sdk_ready || activeTab === "settings";
 
     const ref = $("refused-banner");
     if (v.refused && v.refused.text) {
@@ -107,6 +113,13 @@
     $("version-info").textContent = "mikan-tg-bot " + (v.version || "dev");
   }
 
+  function syncGuardFieldsDisabled(enabled) {
+    const ids = ["guard-rate", "guard-burst", "guard-links", "guard-win", "guard-transfer"];
+    for (const id of ids) $(id).disabled = !enabled;
+    const box = $("guard-fields");
+    if (box) box.style.opacity = enabled ? "" : "0.5";
+  }
+
   function bindSettingsInputs(d) {
     $("test-chat").value = d.test_chat ? String(d.test_chat) : "";
     $("guard-enabled").checked = !!d.guard.enabled;
@@ -115,9 +128,9 @@
     $("guard-links").value = String(d.guard.link_max_attempts || 5);
     $("guard-win").value = String(d.guard.link_window_min || 10);
     $("guard-transfer").value = String(d.guard.transfer_cooldown_hours || 6);
-    for (const id of ["test-chat", "guard-enabled", "guard-rate", "guard-burst", "guard-links", "guard-win", "guard-transfer"]) {
-      $(id).disabled = false;
-    }
+    $("test-chat").disabled = false;
+    $("guard-enabled").disabled = false;
+    syncGuardFieldsDisabled(!!d.guard.enabled);
   }
 
   function renderDiagnostics(d) {
@@ -127,7 +140,7 @@
     const boxes = [
       ["Владение ботом", d.holder ? "Активен" : "Не передан", d.holder ? "good" : "warn"],
       ["В очереди вебхуков", String(wh.queue_count || 0), wh.queue_count > 10 ? "warn" : ""],
-      ["Ошибок в DLQ", String((wh.dlq || []).length), (wh.dlq || []).length > 0 ? "bad" : "good"],
+      ["Сбоев доставки", String((wh.dlq || []).length), (wh.dlq || []).length > 0 ? "bad" : "good"],
       ["Последний вебхук", ago(wh.last_received_at), ""],
       ["Отброшено групп", String(gm.dropped_non_private || 0), ""],
       ["Заблокировано флуда", String(gm.rate_limited || 0), ""],
@@ -184,7 +197,7 @@
       recBox.append(el("p", { class: "empty small", text: "События вебхуков с момента запуска ещё не поступали." }));
       return;
     }
-    const statusMap = { delivered: ["Доставлен", "good"], retry: ["Повтор", "warn"], dlq: ["DLQ", "bad"], test: ["Тест", "accent"], ignored: ["Пропущен", ""] };
+    const statusMap = { delivered: ["Доставлен", "good"], retry: ["Повтор", "warn"], dlq: ["Сбой", "bad"], test: ["Тест", "accent"], ignored: ["Пропущен", ""] };
     const table = el("table", { class: "log-table" },
       el("thead", {}, el("tr", {}, el("th", { text: "Время" }), el("th", { text: "Событие" }), el("th", { text: "Статус" }), el("th", { text: "Детали" }))),
       el("tbody", {}, ...recent.slice(0, 25).map((e) => {
@@ -220,6 +233,10 @@
     MenuTab.applyView(v, force);
     NotifyTab.applyView(v, force);
     BroadcastTab.applyView(v);
+    if (!initialTabPicked) {
+      initialTabPicked = true;
+      showTab(v.sdk_ready ? "menu" : "settings");
+    }
     updateSavebar();
     $("app").setAttribute("aria-busy", "false");
   }
@@ -290,6 +307,14 @@
   for (const b of document.querySelectorAll('.tabs [role="tab"]')) {
     b.onclick = () => showTab(b.dataset.tab);
   }
+  const settingsPanel = document.querySelector('[data-panel="settings"]');
+  for (const btn of settingsPanel.querySelectorAll(".subtab")) {
+    btn.onclick = () => {
+      for (const b of settingsPanel.querySelectorAll(".subtab")) b.classList.toggle("active", b === btn);
+      for (const p of settingsPanel.querySelectorAll(".subpanel")) p.hidden = p.dataset.subpanel !== btn.dataset.subtab;
+      if (btn.dataset.subtab === "guard") loadDiagnostics();
+    };
+  }
   $("goto-settings").onclick = () => showTab("settings");
   $("save-btn").onclick = saveAll;
   $("revert-btn").onclick = () => {
@@ -311,7 +336,11 @@
     $("test-chat").classList.toggle("invalid", v !== "" && !/^\d+$/.test(v));
     updateSavebar();
   };
-  $("guard-enabled").onchange = () => { draftSettings.guard.enabled = $("guard-enabled").checked; updateSavebar(); };
+  $("guard-enabled").onchange = () => {
+    draftSettings.guard.enabled = $("guard-enabled").checked;
+    syncGuardFieldsDisabled(draftSettings.guard.enabled);
+    updateSavebar();
+  };
   $("guard-rate").oninput = () => { draftSettings.guard.msg_rate = Number($("guard-rate").value) || 1.5; updateSavebar(); };
   $("guard-burst").oninput = () => { draftSettings.guard.msg_burst = Number($("guard-burst").value) || 6; updateSavebar(); };
   $("guard-links").oninput = () => { draftSettings.guard.link_max_attempts = Number($("guard-links").value) || 5; updateSavebar(); };
@@ -323,7 +352,7 @@
     const base = $("sdk-base").value.trim();
     const key = $("sdk-key").value.trim();
     if (!base || !key) {
-      $("sdk-result").textContent = "Укажите HTTPS-адрес API (до /api/v1) и ключ SDK (mk_…).";
+      $("sdk-result").textContent = "Укажите HTTPS-адрес API (до /api/v1) и API-ключ (mk_…).";
       return;
     }
     $("sdk-save").disabled = true;
@@ -377,7 +406,7 @@
 
   // Diagnostics controls
   $("diag-refresh").onclick = loadDiagnostics;
-  $("dlq-clear").onclick = () => ask($("dlq-clear"), "Удалить все события из DLQ?", async () => {
+  $("dlq-clear").onclick = () => ask($("dlq-clear"), "Удалить все события из очереди сбоев?", async () => {
     const r = await rpc("POST", "/dlq/clear", {}, 15000);
     if (r.status === 200) renderDiagnostics(r.body);
     else showError(failText(r));

@@ -105,6 +105,7 @@ window.MenuTab = (() => {
     const hasScreens = screens.length > 0;
     $("menu-populated").hidden = !hasScreens;
     $("menu-empty").hidden = hasScreens;
+    $("menu-on-wrap").hidden = !hasScreens;
     $("menu-starter").hidden = !hasScreens;
     if (!hasScreens) {
       return;
