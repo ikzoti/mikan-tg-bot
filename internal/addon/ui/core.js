@@ -597,7 +597,7 @@ window.K = (() => {
       used: "12,4 ГБ",
       limit: "без лимита",
       left: "без лимита",
-      pools: "",
+      pools: "Белые списки 🚀: 1,2 ГБ из 5 ГБ",
       reset: "1 фев",
       devices: "2 из 5",
       subs_count: sim.status === "none" ? "" : (sim.subs === "many" ? "3" : "1"),
@@ -628,7 +628,7 @@ window.K = (() => {
       for (const b of r) {
         if (sim && sim.status) {
           if (b.status && b.status !== sim.status) continue;
-          if (sim.status === "none" && (b.subs || ["sub", "devices", "connect", "copy", "qr", "renew", "traffic", "subs"].includes(b.do))) continue;
+          if (sim.status === "none" && (b.subs || ["sub", "devices", "connect", "copy", "qr", "renew", "traffic", "buy_device", "subs"].includes(b.do))) continue;
           if (b.tariffs && b.tariffs.length && sim.tariff && !b.tariffs.includes(sim.tariff)) continue;
         }
         if (sim && sim.subs) {

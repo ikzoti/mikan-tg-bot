@@ -111,6 +111,13 @@ func (b *Bot) drawTree(ctx context.Context, cfg Config, w *words, chat int64, m 
 	case text == "" && media == nil:
 		text = "{brand}"
 	}
+	if strings.Contains(text, "{pools}") {
+		var pl []string
+		if s.ok {
+			pl = b.poolLines(ctx, w, s.u.ID)
+		}
+		text = expandPoolLines(text, pl, vars)
+	}
 	out := render(text, vars)
 	if notice != "" {
 		out = html.EscapeString(notice) + "\n\n" + out
@@ -249,6 +256,16 @@ func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64
 			return btn, false
 		}
 		code = "x"
+	case "buy_device":
+		if !s.ok {
+			return btn, false
+		}
+		if !fresh {
+			if _, _, ok := b.deviceOffer(ctx, s.u.ID); !ok {
+				return btn, false
+			}
+		}
+		code = "e"
 	case "subs":
 		if !s.ok || s.count() < 2 {
 			return btn, false

@@ -275,6 +275,7 @@ func dressButton(btn map[string]any, key string, set *plus.Settings) bool {
 var codeKeys = map[string]string{
 	"m": "home", "s": "sub", "d": "devices", "c": "connect", "qr": "qr", "r": "renew", "w": "subs",
 	"b": "buy", "tr": "trial", "fp": "free", "x": "traffic", "xu": "traffic", "xk": "package",
+	"e": "buy_device", "ep": "pay",
 	"rl": "newlink", "rm": "remove", "rd": "confirm", "rn": "confirm", "du": "confirm", "ta": "confirm",
 	"tx": "cancel", "dc": "device", "u": "subitem", "su": "subitem", "gc": "check",
 	"py": "pay", "pn": "pay", "tp": "pay", "xp": "pay",

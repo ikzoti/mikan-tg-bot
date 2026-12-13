@@ -22,7 +22,12 @@ import (
 	"mikanbot/internal/tgate"
 )
 
-type stubShop struct{}
+type stubShop struct {
+	deviceOffer   billing.DeviceOffer
+	deviceAvail   billing.Available
+	hasDevice     bool
+	devicePayment db.Payment
+}
 
 func (stubShop) Config(context.Context) billing.Config                                             { return billing.Config{} }
 func (stubShop) Offers(context.Context) ([]billing.Offer, billing.Available, error)               { return nil, billing.Available{}, nil }
@@ -33,6 +38,12 @@ func (stubShop) PackageOffers(context.Context, int64) ([]billing.PackageOffer, b
 }
 func (stubShop) PackageInvoice(context.Context, billing.PackageRequest) (db.Payment, error) {
 	return db.Payment{}, nil
+}
+func (s stubShop) DeviceOfferFor(context.Context, int64) (billing.DeviceOffer, billing.Available, bool, error) {
+	return s.deviceOffer, s.deviceAvail, s.hasDevice, nil
+}
+func (s stubShop) DeviceInvoice(context.Context, billing.DeviceRequest) (db.Payment, error) {
+	return s.devicePayment, nil
 }
 func (stubShop) TrialTariff(context.Context) (db.Tariff, bool)                             { return db.Tariff{}, false }
 func (stubShop) TrialOpen(context.Context, int64) bool                                     { return false }
@@ -48,6 +59,8 @@ func (stubShop) FreePlan(context.Context, int64) (db.User, error)               
 type stubBackend struct {
 	addrCalls atomic.Int64
 	linkCalls atomic.Int64
+	pools     []Pool
+	shop      stubShop
 }
 
 func (s *stubBackend) Config(context.Context) Config                          { return Default("ru") }
@@ -76,7 +89,7 @@ func (s *stubBackend) User(context.Context, int64) (db.User, error)       { retu
 func (s *stubBackend) GrantsLeft(context.Context, int64, time.Time) (domain.GrantsLeft, error) {
 	return domain.GrantsLeft{}, nil
 }
-func (s *stubBackend) Pools(context.Context, int64, time.Time) ([]Pool, error)     { return nil, nil }
+func (s *stubBackend) Pools(context.Context, int64, time.Time) ([]Pool, error)     { return s.pools, nil }
 func (s *stubBackend) DeviceBinding(context.Context) bool                           { return false }
 func (s *stubBackend) DeviceCount(context.Context, int64) (int64, error)            { return 0, nil }
 func (s *stubBackend) Devices(context.Context, int64) ([]db.BoundDevice, error)     { return nil, nil }
@@ -89,7 +102,7 @@ func (s *stubBackend) ReissueState(context.Context, int64) (domain.ReissueState,
 	return domain.ReissueState{}, nil
 }
 func (s *stubBackend) Reissue(context.Context, int64) error             { return nil }
-func (s *stubBackend) Shop() Shop                                       { return stubShop{} }
+func (s *stubBackend) Shop() Shop                                       { return s.shop }
 func (s *stubBackend) Tariff(context.Context, int64) (db.Tariff, error) { return db.Tariff{}, nil }
 
 func fakeTGServer(t *testing.T, onSend func()) *httptest.Server {
@@ -650,5 +663,91 @@ func TestSingleVsMultiSubscriptionScreensAndButtons(t *testing.T) {
 	}
 	if med := bot.screenMedia("sub_many"); med == nil || med.Source != "https://cdn.example/sub2.jpg" {
 		t.Fatalf("screenMedia(sub_many) = %+v", med)
+	}
+}
+
+func TestPoolsInCustomMenuAndExtraDevicePurchase(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient("http://localhost", "tok", nil)
+	out := tgate.NewOutbox(client, tgate.DefaultLimits, time.Now, func(int64) {}, func(error) {})
+	be := &stubBackend{
+		pools: []Pool{
+			{Name: "Белые списки 🚀", Used: 1 * domain.GiB, Limit: 5 * domain.GiB},
+			{Name: "VIP *special*", Used: 2 * domain.GiB, Limit: 10 * domain.GiB},
+		},
+		shop: stubShop{
+			hasDevice: true,
+			deviceOffer: billing.DeviceOffer{
+				Limit: 3, Extra: 1, Max: 5, Rub: 9900, Stars: 60, Keep: true,
+			},
+			deviceAvail: billing.Available{Stars: true, Addons: []string{"yookassa"}},
+			devicePayment: db.Payment{
+				TariffName: "+1 устройство", Amount: 9900, Currency: "RUB", PayUrl: "https://pay.example/dev",
+			},
+		},
+	}
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: be, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	set := plus.NewStore(nil, log)
+	bot.Plus(set, log)
+
+	// 1. Custom screen with {pools} repeats prefix for multiple pools & escapes Markdown in pool names.
+	m := plus.Menu{
+		On:   true,
+		Main: "main",
+		Screens: []plus.Screen{{
+			ID:   "main",
+			Text: "**{brand}**\n├ 📦 {pools}\n└ 📲 {devices}",
+			Rows: [][]plus.Action{{{Label: "Докупить устройство", Do: "buy_device"}}},
+		}},
+	}
+	if err := m.Valid(); err != nil {
+		t.Fatalf("menu valid failed: %v", err)
+	}
+	cfg := Config{Lang: "ru"}
+	w := wordsFor("ru")
+	u := db.User{ID: 1, Name: "admin", Status: "active"}
+
+	page, ok := bot.drawTree(context.Background(), cfg, w, 100, &m, m.Screens[0], "", "", subsOf{list: []db.User{u}, u: u, ok: true})
+	if !ok {
+		t.Fatal("drawTree returned false")
+	}
+	if !strings.Contains(page.text, "├ 📦 Белые списки 🚀:") || !strings.Contains(page.text, "├ 📦 VIP *special*:") {
+		t.Fatalf("pools not rendered or not escaped properly: %q", page.text)
+	}
+	if page.kb == nil || len(page.kb.InlineKeyboard) != 1 || page.kb.InlineKeyboard[0][0].CallbackData != "e" {
+		t.Fatalf("expected buy_device button 'e', got %+v", page.kb)
+	}
+
+	// 2. When user has no separate-limit pools, the {pools} line drops cleanly.
+	be.pools = nil
+	pageNoPools, _ := bot.drawTree(context.Background(), cfg, w, 100, &m, m.Screens[0], "", "", subsOf{list: []db.User{u}, u: u, ok: true})
+	if strings.Contains(pageNoPools.text, "📦") || strings.Contains(pageNoPools.text, "{pools}") {
+		t.Fatalf("empty pools line was not dropped: %q", pageNoPools.text)
+	}
+
+	// 3. Extra device screen ("e" and "e:d") + custom template + invoice ("ep:y").
+	sCfg := plus.Default()
+	sCfg.Texts["device.screen"] = "**{title}**\n{now}\n{term}\n{left}\n\n{question}"
+	sCfg.ScreenMedia["device"] = plus.Media{Kind: "photo", Source: "https://cdn.example/dev.jpg"}
+	if err := sCfg.Valid(); err != nil {
+		t.Fatalf("device settings valid failed: %v", err)
+	}
+	if err := CheckTexts(&sCfg); err != nil {
+		t.Fatalf("device CheckTexts failed: %v", err)
+	}
+	set.Use(sCfg)
+
+	txt, kb := bot.extraDevice(context.Background(), w, 100, u, "e", "d", "")
+	if !strings.Contains(txt, "Сейчас устройств: 3, станет 4.") || !strings.Contains(txt, "Можно докупить ещё: 4.") {
+		t.Fatalf("unexpected extraDevice text: %q", txt)
+	}
+	if kb == nil || len(kb.InlineKeyboard) != 3 || kb.InlineKeyboard[2][0].CallbackData != "d" {
+		t.Fatalf("expected 2 payment rows + back to 'd', got %+v", kb)
+	}
+
+	invText, invKB := bot.extraDevice(context.Background(), w, 100, u, "ep", "y", "")
+	if !strings.Contains(invText, "99 ₽") || invKB == nil || invKB.InlineKeyboard[0][0].URL != "https://pay.example/dev" {
+		t.Fatalf("unexpected deviceInvoice: %q %+v", invText, invKB)
 	}
 }

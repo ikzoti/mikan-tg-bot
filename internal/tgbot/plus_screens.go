@@ -42,6 +42,7 @@ const (
 	tplConnect     = "connect.screen"
 	tplTraffic     = "traffic.screen"
 	tplTrafficItem = "traffic.item"
+	tplDevice      = "device.screen"
 )
 
 // lineHint is said of every template.
@@ -82,6 +83,9 @@ var screenTemplates = []screenTpl{
 	{tplTrafficItem, "Меню пакетов: как выглядит один пакет", "{package} {about} {size} {pool} {price}",
 		"{about} — «10 ГБ на основной трафик», {pool} — пул пакета, {price} — цена.",
 		"• **{package}** — {about}"},
+	{tplDevice, "«Докупить устройство» — экран", "{title} {name} {brand} {now} {limit} {next} {term} {left} {price} {question}",
+		"{now} — «Сейчас устройств: 3, станет 4.», {term} — срок действия, {left} — сколько ещё можно докупить, {question} — «Как оплатить?».",
+		"**{title}**\n\n{now}\n{term}\n{left}\n\n{question}"},
 }
 
 func templateBase(key string) string {
@@ -258,6 +262,45 @@ func (b *Bot) subsScreenText(ctx context.Context, w *words, chat int64, list []d
 	return text, true
 }
 
+// expandPoolLines drops lines containing {pools} when pools is empty, and repeats a single-line
+// {pools} template per pool using numbered variable keys so pool names stay Markdown-escaped.
+func expandPoolLines(tpl string, pools []string, vars map[string]string) string {
+	if !strings.Contains(tpl, "{pools}") {
+		vars["pools"] = strings.Join(pools, "\n")
+		return tpl
+	}
+	lines := strings.Split(strings.ReplaceAll(tpl, "\r\n", "\n"), "\n")
+	if len(pools) == 0 {
+		out := make([]string, 0, len(lines))
+		for _, line := range lines {
+			if strings.Contains(line, "{pools}") {
+				continue
+			}
+			out = append(out, line)
+		}
+		vars["pools"] = ""
+		return strings.Trim(blankRe.ReplaceAllString(strings.Join(out, "\n"), "\n\n"), "\n")
+	}
+	if len(pools) == 1 {
+		vars["pools"] = pools[0]
+		return tpl
+	}
+	out := make([]string, 0, len(lines)+len(pools))
+	for _, line := range lines {
+		if !strings.Contains(line, "{pools}") {
+			out = append(out, line)
+			continue
+		}
+		for i, p := range pools {
+			k := "pool_item_" + strconv.Itoa(i)
+			vars[k] = p
+			out = append(out, strings.ReplaceAll(line, "{pools}", "{"+k+"}"))
+		}
+	}
+	vars["pools"] = strings.Join(pools, "\n")
+	return strings.Join(out, "\n")
+}
+
 // subScreenText is the subscription screen by the template, with the line about a new link
 // mikan's screen has; ok false without a template. When many is true and sub.screen_many is set,
 // that multi-subscription template is used instead of sub.screen.
@@ -273,7 +316,8 @@ func (b *Bot) subScreenText(ctx context.Context, w *words, userID int64, vars ma
 		return "", false
 	}
 	v := maps.Clone(vars)
-	v["pools"] = strings.Join(b.poolLines(ctx, w, userID), "\n")
+	pl := b.poolLines(ctx, w, userID)
+	tpl = expandPoolLines(tpl, pl, v)
 	text := fillTemplate(tpl, v, nil)
 	if linkLine != "" {
 		text += "\n" + linkLine

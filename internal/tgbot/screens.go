@@ -117,6 +117,9 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		if offers := b.packageOffers(ctx, u.ID); len(offers) > 0 {
 			rows = append(rows, []tgate.Button{{Text: w.buyTraffic, CallbackData: "x"}})
 		}
+		if _, _, ok := b.deviceOffer(ctx, u.ID); ok {
+			rows = append(rows, []tgate.Button{{Text: w.buyDevice, CallbackData: "e"}})
+		}
 		if newLink != nil {
 			rows = append(rows, []tgate.Button{*newLink})
 		}
@@ -139,6 +142,12 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		t, kb := b.trafficShop(ctx, w, chat, u, cmd, arg, notice)
 		if cmd == "x" {
 			return b.screenPage("traffic", t, kb)
+		}
+		return textPage(t, kb)
+	case "e", "ep":
+		t, kb := b.extraDevice(ctx, w, chat, u, cmd, arg, notice)
+		if cmd == "e" {
+			return b.screenPage("device", t, kb)
 		}
 		return textPage(t, kb)
 	case "d", "dc":
@@ -383,6 +392,9 @@ func (b *Bot) devices(ctx context.Context, w *words, u db.User, cmd string, id i
 			note = append(note[:1], append([]string{fmt.Sprintf(w.unbindLeft, left, rules.Rules.Limit, w.period(rules.Rules.Days))}, note[1:]...)...)
 		}
 		lines = append(lines, "", html.EscapeString(strings.Join(note, " ")))
+	}
+	if _, _, ok := b.deviceOffer(ctx, u.ID); ok {
+		rows = append(rows, []tgate.Button{{Text: w.buyDevice, CallbackData: "e:d"}})
 	}
 	if text, ok := b.devicesText(ctx, w, u, devs, used, rules, waiting, notice, now); ok {
 		return text, &tgate.Keyboard{InlineKeyboard: append(rows, back)}

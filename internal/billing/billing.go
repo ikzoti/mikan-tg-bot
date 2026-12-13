@@ -26,8 +26,11 @@ func AddonID(provider string) string {
 }
 
 // Stars is Telegram's own currency; every other provider is a marketplace adapter,
-// "addon:<id>".
-const Stars = "stars"
+// "addon:<id>", or the account's balance.
+const (
+	Stars   = "stars"
+	Balance = "balance"
+)
 
 // Config is what the admin sets; the adapters' settings are their own (addon.go).
 type Config struct {
@@ -261,8 +264,29 @@ type FreeOffer struct {
 	Channel string
 }
 
-// KindPackage is a payment for a traffic package.
-const KindPackage = "package"
+// KindPackage is a payment for a traffic package; KindDevice is one more device slot.
+const (
+	KindPackage = "package"
+	KindDevice  = "device"
+)
+
+// DeviceOffer is one more device a subscription can buy now.
+type DeviceOffer struct {
+	Limit  int64 // the places the subscription has now
+	Extra  int64 // how many of them were bought
+	Max    int64 // how many the tariff lets buy
+	Stars  int64
+	Rub    int64 // kopecks
+	Keep   bool  // they stay with renewals; else until Expiry
+	Expiry sql.NullInt64
+}
+
+// DeviceRequest: who buys one more device for which subscription with what.
+type DeviceRequest struct {
+	TgID     int64
+	UserID   int64
+	Provider string
+}
 
 // PackageOffer is a package on sale for one subscription, with the prices the available
 // providers take.

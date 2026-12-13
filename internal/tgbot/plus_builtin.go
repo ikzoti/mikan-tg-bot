@@ -53,6 +53,8 @@ func paidKey(p events.Payment) string {
 	switch {
 	case p.Kind == billing.KindPackage:
 		return "paid_package"
+	case p.Kind == billing.KindDevice:
+		return "paid_device"
 	case p.Created:
 		return "paid_new"
 	}
@@ -65,6 +67,8 @@ func refundKey(p events.Payment, u db.User) string {
 		return "refunded_gone"
 	case p.Kind == billing.KindPackage:
 		return "refunded_package"
+	case p.Kind == billing.KindDevice:
+		return "refunded_device"
 	case p.Disabled:
 		return "refunded_new"
 	}
@@ -112,9 +116,9 @@ func (b *Bot) BuiltinDefaults(ctx context.Context) map[string]string {
 	cfg := b.config(ctx)
 	w := wordsFor(cfg.Lang)
 	return map[string]string{
-		"paid_new": w.paidNew, "paid_renew": w.paidRenew, "paid_package": w.paidPackage,
+		"paid_new": w.paidNew, "paid_renew": w.paidRenew, "paid_package": w.paidPackage, "paid_device": w.paidDevice,
 		"refunded_new": w.refundedNew, "refunded_renew": w.refundedRenew, "refunded_package": w.refundedPackage,
-		"refunded_gone": w.refundedGone, "trial_not_given": w.trialNotGiven,
+		"refunded_device": w.refundedDevice, "refunded_gone": w.refundedGone, "trial_not_given": w.trialNotGiven,
 		"expire_3d": pick(cfg.Texts.Expiring, w.expiring), "expire_1d": pick(cfg.Texts.Expiring, w.expiring),
 		"expired": pick(cfg.Texts.Expired, w.expired), "traffic_90": pick(cfg.Texts.Traffic90, w.traffic90),
 		"traffic_100": pick(cfg.Texts.TrafficEnd, w.trafficEnd),

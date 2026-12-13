@@ -97,6 +97,7 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
 
   const one = (id) => cachedEntity(`u:${id}`, () => get("/users/{id}", { path: { id } }));
   const devices = (id) => cachedEntity(`d:${id}`, () => get("/users/{id}/bound-devices", { path: { id } }));
+  const pools = (id) => cachedEntity(`p:${id}`, () => get("/users/{id}/pools", { path: { id } }));
   const plans = () => cached("/tariffs");
 
   function subscription(u, tariffs) {
@@ -181,7 +182,7 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
             (await devices(id)).map((d) => [d.id, d.traffic_up + d.traffic_down]),
           );
         case "Pools":
-          return (await get("/users/{id}/pools", { path: { id } }))
+          return (await pools(id))
             .filter((p) => p.traffic_limit != null)
             .map((p) => ({
               Name: p.name,
@@ -217,6 +218,7 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
           if (id) {
             entityCache.delete(`u:${id}`);
             entityCache.delete(`d:${id}`);
+            entityCache.delete(`p:${id}`);
           } else {
             entityCache.clear();
           }

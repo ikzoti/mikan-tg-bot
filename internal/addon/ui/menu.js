@@ -63,6 +63,13 @@ window.MenuTab = (() => {
       itemTitle: "Как выглядит один пакет трафика",
       buttonsNote: "Кнопки пакетов трафика и «Назад» создаёт панель Mikan.",
     },
+    {
+      key: "device",
+      name: "Докупка устройства",
+      short: "Покупка доп. слота устройства",
+      tpl: "device.screen",
+      buttonsNote: "Кнопки способов оплаты и «Назад» создаёт панель Mikan (кнопка «Докупить устройство» появляется в «Подписке» и «Устройствах», если тариф разрешает докупку).",
+    },
   ];
 
   const ACTION_TO_SYS = {
@@ -73,6 +80,7 @@ window.MenuTab = (() => {
     buy: "shop",
     renew: "shop",
     traffic: "traffic",
+    buy_device: "device",
   };
 
   let view = null;
@@ -343,7 +351,7 @@ window.MenuTab = (() => {
       used: "12,4 ГБ",
       limit: "безлимит",
       left: "безлимит",
-      pools: "",
+      pools: "Белые списки 🚀: 1,2 ГБ из 5 ГБ",
       reset: "1 фев",
       devices: "2 из 5",
       subs_count: isSubMany ? "3" : "1",
@@ -359,6 +367,7 @@ window.MenuTab = (() => {
       }
       rows.push(
         [sysButton("traffic", texts.buyTraffic || "Докупить трафик", { do: "traffic" })],
+        [sysButton("buy_device", texts.buyDevice || "Докупить устройство", { do: "buy_device" })],
         [sysButton("newlink", "Новая ссылка", { do: "newlink" })],
         [sysButton("remove", texts.removeSub || "Убрать из бота", { do: "remove" })],
         backRow,
@@ -405,6 +414,7 @@ window.MenuTab = (() => {
       rows = [
         [sysButton("device", "❌ iPhone 16 Pro")],
         [sysButton("device", "❌ MacBook Air")],
+        [sysButton("buy_device", texts.buyDevice || "Докупить устройство", { do: "buy_device" })],
         backRow,
       ];
     } else if (sys.key === "shop") {
@@ -457,6 +467,24 @@ window.MenuTab = (() => {
       rows = [
         [sysButton("package", "+50 ГБ · 99 ₽")],
         [sysButton("package", "+200 ГБ · 249 ₽")],
+        backRow,
+      ];
+    } else if (sys.key === "device") {
+      extraVars = {
+        ...extraVars,
+        title: (texts.deviceTitle || "Ещё одно устройство для подписки «%s»").replace("%s", "Основная"),
+        now: (texts.deviceNow || "Сейчас устройств: %d, станет %d.").replace("%d", "3").replace("%d", "4"),
+        limit: "3",
+        next: "4",
+        term: texts.deviceKeep || "Устройство останется и при продлении: продление будет дороже на его цену.",
+        left: (texts.deviceLeft || "Можно докупить ещё: %d.").replace("%d", "2"),
+        left_num: "2",
+        price: "99 ₽",
+        question: texts.payHow || "Как оплатить?",
+      };
+      rows = [
+        [sysButton("pay", "💳 Картой или СБП — 99 ₽")],
+        [sysButton("pay", "⭐ Telegram Stars — ⭐ 60")],
         backRow,
       ];
     }
@@ -933,7 +961,7 @@ window.MenuTab = (() => {
         el("small", { class: "muted", text: isMany ? "Пустые поля берут текст и медиа из основного вида." : "Кнопки настраиваются ниже (можно фильтровать по 1 / 2+ подписок)." }));
     }
 
-    const varKeys = ["first_name", "brand", "name", "state", "term", "until", "days", "traffic", "devices", "subs_count", "link", "tg_id"];
+    const varKeys = ["first_name", "brand", "name", "state", "term", "until", "days", "traffic", "pools", "devices", "subs_count", "link", "tg_id"];
     drawPreview();
 
     wrap.append(el("div", { class: "card" },

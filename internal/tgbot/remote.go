@@ -282,6 +282,22 @@ func (s remoteShop) PackageInvoice(ctx context.Context, req billing.PackageReque
 	return p, err
 }
 
+func (s remoteShop) DeviceOfferFor(ctx context.Context, userID int64) (billing.DeviceOffer, billing.Available, bool, error) {
+	var (
+		o  billing.DeviceOffer
+		a  billing.Available
+		ok bool
+	)
+	err := s.r.call(ctx, "Shop.DeviceOfferFor", []any{userID}, &o, &a, &ok)
+	return o, a, ok, err
+}
+
+func (s remoteShop) DeviceInvoice(ctx context.Context, req billing.DeviceRequest) (db.Payment, error) {
+	var p db.Payment
+	err := s.r.call(ctx, "Shop.DeviceInvoice", []any{req}, &p)
+	return p, err
+}
+
 func (s remoteShop) TrialTariff(ctx context.Context) (db.Tariff, bool) {
 	var (
 		t  db.Tariff

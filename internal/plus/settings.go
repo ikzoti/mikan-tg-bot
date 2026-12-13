@@ -27,6 +27,7 @@ var SystemScreenMediaKeys = map[string]string{
 	"shop":     "shop.list",
 	"tariff":   "shop.tariff",
 	"traffic":  "traffic.screen",
+	"device":   "device.screen",
 }
 
 // Settings are saved as one JSON value in the panel KV store (key "settings").
@@ -96,6 +97,7 @@ var Buttons = []Button{
 	bt("pay", "Способ оплаты", "выбор провайдера"),
 	bt("payurl", "Оплатить", "ссылка оплаты"),
 	bt("traffic", "Докупить трафик", "пакеты трафика"),
+	bt("buy_device", "Докупить устройство", "дополнительный слот устройства"),
 	bt("package", "Пакет трафика", "выбор пакета"),
 	bt("newlink", "Новая ссылка", "перевыпуск ссылки"),
 	bt("remove", "Убрать из бота", "отвязка подписки от чата"),
