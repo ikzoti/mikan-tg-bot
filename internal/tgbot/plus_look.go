@@ -75,6 +75,11 @@ func (b *Bot) Plus(set *plus.Store, log *slog.Logger) {
 		if b.d.Guard != nil {
 			b.d.Guard.UpdateConfig(s.Guard)
 		}
+		if b.x != nil {
+			b.x.mu.Lock()
+			b.x.lc = nil
+			b.x.mu.Unlock()
+		}
 	})
 }
 
@@ -132,7 +137,7 @@ func (b *Bot) readLookCtx() *lookCtx {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cfg := b.config(ctx)
-	lc := &lookCtx{at: time.Now(), w: wordsFor(cfg.Lang), urls: map[string]string{}, support: b.supportURL(ctx)}
+	lc := &lookCtx{at: time.Now(), w: wordsFor(cfg.Lang), urls: map[string]string{}, support: b.menuSupport(ctx, cfg)}
 	for _, mb := range cfg.Buttons {
 		if mb.Action == "url" && mb.URL != "" {
 			lc.urls[mb.URL] = mb.ID
@@ -237,7 +242,7 @@ func dressButton(btn map[string]any, key string, set *plus.Settings) bool {
 }
 
 var codeKeys = map[string]string{
-	"m": "home", "s": "sub", "d": "devices", "c": "connect", "r": "renew", "w": "subs",
+	"m": "home", "s": "sub", "d": "devices", "c": "connect", "qr": "qr", "r": "renew", "w": "subs",
 	"b": "buy", "tr": "trial", "fp": "free", "x": "traffic", "xu": "traffic", "xk": "package",
 	"rl": "newlink", "rm": "remove", "rd": "confirm", "rn": "confirm", "du": "confirm", "ta": "confirm",
 	"tx": "cancel", "dc": "device", "u": "subitem", "gc": "check",
@@ -256,6 +261,9 @@ func (lc *lookCtx) key(btn map[string]any) string {
 		return "channel"
 	case w.channelCheck:
 		return "check"
+	}
+	if _, ok := btn["copy_text"].(map[string]any); ok {
+		return "copy"
 	}
 	if cb, ok := btn["callback_data"].(string); ok {
 		cb = strings.TrimPrefix(cb, freshCode+":")

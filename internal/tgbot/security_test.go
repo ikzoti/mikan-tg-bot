@@ -312,3 +312,75 @@ func TestEmojifyFastPathAndMultiByteReplacement(t *testing.T) {
 		t.Fatalf("Emojify = %q, want %q", got, want)
 	}
 }
+
+func TestDressAppliesIconsToEverySystemButtonIncludingCopyAndQR(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient("http://localhost", "tok", nil)
+	out := tgate.NewOutbox(client, tgate.DefaultLimits, time.Now, func(int64) {}, func(error) {})
+	be := &stubBackend{}
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: be, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	set := plus.NewStore(nil, log)
+	bot.Plus(set, log)
+
+	icons := map[string]plus.Icon{}
+	for i, bt := range plus.Buttons {
+		icons[bt.Key] = plus.Icon{ID: "524895545887350" + string(rune('1'+i%9)) + string(rune('0'+i/10)) + "01"}
+	}
+	cfg := plus.Default()
+	cfg.Look.On = true
+	cfg.Look.Icons = icons
+	set.Use(cfg)
+
+	w := wordsFor("ru")
+	payload := map[string]any{
+		"chat_id": 100,
+		"text":    "connect",
+		"reply_markup": map[string]any{
+			"inline_keyboard": [][]map[string]any{
+				{
+					{"text": "Скопировать ссылку", "copy_text": map[string]any{"text": "https://sub.example/abc"}},
+					{"text": "QR-код", "callback_data": "qr"},
+				},
+				{
+					{"text": w.openPage, "web_app": map[string]any{"url": "https://app.example"}},
+					{"text": w.back, "callback_data": "m"},
+				},
+				{
+					{"text": w.support, "url": "https://t.me/support"},
+					{"text": "Оплатить 199 ₽", "url": "https://pay.example/inv"},
+				},
+			},
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	dressed, ok := bot.dress("sendMessage", raw)
+	if !ok {
+		t.Fatal("expected dress() to decorate buttons")
+	}
+	var outMsg struct {
+		ReplyMarkup struct {
+			InlineKeyboard [][]struct {
+				Text string `json:"text"`
+				Icon string `json:"icon_custom_emoji_id"`
+			} `json:"inline_keyboard"`
+		} `json:"reply_markup"`
+	}
+	if err := json.Unmarshal(dressed, &outMsg); err != nil {
+		t.Fatal(err)
+	}
+	wantKeys := [][]string{
+		{"copy", "qr"},
+		{"app", "back"},
+		{"support", "payurl"},
+	}
+	for r, row := range wantKeys {
+		for c, key := range row {
+			got := outMsg.ReplyMarkup.InlineKeyboard[r][c].Icon
+			want := icons[key].ID
+			if got != want {
+				t.Fatalf("button [%d][%d] (%s) icon = %q, want %q", r, c, key, got, want)
+			}
+		}
+	}
+}
