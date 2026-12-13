@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Telegram-бот подписчиков</title>
+<link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="style.css">
 <script src="core.js" defer></script>
 <script src="menu.js" defer></script>
@@ -69,76 +70,82 @@
         <div class="row between wrap">
           <div>
             <h2>Меню и разделы</h2>
-            <p class="hint">Соберите экраны бота или загрузите стандартное меню Mikan. В превью справа можно нажимать кнопки и проверять переходы.</p>
+            <p class="hint">Соберите экраны бота или возьмите за основу стандартное меню Mikan.</p>
           </div>
           <div class="row wrap">
             <button type="button" class="btn small" id="menu-starter" disabled>Стандартное меню Mikan</button>
             <label class="switch"><input autocomplete="off" type="checkbox" id="menu-on" disabled><span>Включить своё меню</span></label>
           </div>
         </div>
-        <div class="grid-3 gap-top">
-          <div class="field">
-            <label for="menu-main">Главное меню (есть подписка)</label>
-            <select id="menu-main" disabled></select>
-          </div>
-          <div class="field">
-            <label for="menu-expired">Истёкшая подписка</label>
-            <select id="menu-expired" disabled></select>
-          </div>
-          <div class="field">
-            <label for="menu-welcome">Первый экран (без подписки)</label>
-            <select id="menu-welcome" disabled></select>
-          </div>
-        </div>
-      </div>
 
-      <div class="card gap-top">
-        <div class="row between wrap">
+        <div id="menu-populated" hidden>
+          <div class="row between wrap gap-top">
+            <div class="row wrap">
+              <h3>Разделы</h3>
+              <div id="menu-health"></div>
+            </div>
+            <button type="button" class="btn small primary" id="screen-add" disabled>+ Раздел</button>
+          </div>
+          <div id="screen-list" class="screen-pills gap-top-sm"></div>
+
+          <details class="gap-top">
+            <summary class="small muted">Назначение корневых экранов (главное, истёкшая, первый экран)</summary>
+            <div class="grid-3 gap-top-sm">
+              <div class="field">
+                <label for="menu-main">Главное меню (есть подписка)</label>
+                <select id="menu-main" disabled></select>
+              </div>
+              <div class="field">
+                <label for="menu-expired">Истёкшая подписка</label>
+                <select id="menu-expired" disabled></select>
+              </div>
+              <div class="field">
+                <label for="menu-welcome">Первый экран (без подписки)</label>
+                <select id="menu-welcome" disabled></select>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div id="menu-empty" class="empty-onboarding gap-top" hidden>
+          <div>
+            <h3>Своё меню пока не настроено</h3>
+            <p class="hint">Сейчас бот показывает стандартное меню панели Mikan (превью справа). Загрузите его как шаблон в 1 клик, чтобы менять тексты, кнопки и добавлять новые разделы.</p>
+          </div>
           <div class="row wrap">
-            <h3>Разделы</h3>
-            <div id="menu-health"></div>
+            <button type="button" class="btn primary" id="menu-empty-starter">Загрузить стандартное меню Mikan</button>
+            <button type="button" class="btn" id="menu-empty-add">+ Создать раздел с нуля</button>
           </div>
-          <button type="button" class="btn small primary" id="screen-add" disabled>+ Раздел</button>
-        </div>
-        <div id="screen-list" class="screen-pills gap-top-sm">
-          <p class="empty">Загрузка…</p>
         </div>
       </div>
 
-      <div id="screen-editor" class="gap-top">
-        <div class="card"><p class="empty">Выберите раздел выше или создайте новый.</p></div>
-      </div>
+      <div id="screen-editor" class="gap-top" hidden></div>
     </section>
 
     <!-- TAB 2: NOTIFICATIONS -->
     <section class="tab-panel" data-panel="notify" hidden>
-      <div class="card">
-        <div class="row between wrap">
-          <div>
-            <h2>Уведомления и события</h2>
-            <p class="hint">Системные сообщения, автоцепочки по времени и реакции на вебхуки Mikan.</p>
-          </div>
-          <div class="subtabs" role="tablist" aria-label="Типы уведомлений">
-            <button type="button" class="subtab active" data-subtab="builtins">Системные</button>
-            <button type="button" class="subtab" data-subtab="rules">Автоцепочки</button>
-            <button type="button" class="subtab" data-subtab="hooks">Вебхуки</button>
-          </div>
+      <div class="subtab-bar">
+        <div class="subtabs" role="tablist" aria-label="Типы уведомлений">
+          <button type="button" class="subtab active" data-subtab="builtins">Системные</button>
+          <button type="button" class="subtab" data-subtab="rules">Автоцепочки</button>
+          <button type="button" class="subtab" data-subtab="hooks">Вебхуки</button>
         </div>
+        <span class="muted small">Редактирование сразу видно в превью справа</span>
       </div>
 
-      <div class="subpanel gap-top" data-subpanel="builtins">
+      <div class="subpanel" data-subpanel="builtins">
         <div class="card">
-          <h3>Системные сообщения бота</h3>
-          <p class="hint">Сообщения об оплате, продлении, возврате, сроке и трафике. Можно оставить стандартный текст панели, заменить своим или выключить.</p>
+          <h2>Системные сообщения бота</h2>
+          <p class="hint">Оплата, продление, возврат, срок и трафик. Можно оставить стандартный текст панели, заменить своим или выключить.</p>
           <div id="builtins-list" class="cards gap-top"></div>
         </div>
       </div>
 
-      <div class="subpanel gap-top" data-subpanel="rules" hidden>
+      <div class="subpanel" data-subpanel="rules" hidden>
         <div class="card">
           <div class="row between wrap">
             <div>
-              <h3>Автоцепочки по времени</h3>
+              <h2>Автоцепочки по времени</h2>
               <p class="hint">Отправляются после /start, без подписки, после оплаты, до или после окончания подписки.</p>
             </div>
             <button type="button" class="btn primary small" id="rule-add" disabled>+ Автосообщение</button>
@@ -147,13 +154,13 @@
         </div>
       </div>
 
-      <div class="subpanel gap-top" data-subpanel="hooks" hidden>
+      <div class="subpanel" data-subpanel="hooks" hidden>
         <div id="hooks-warn" class="banner warn" hidden>
           Секрет входящего вебхука ещё не задан — сохраните <code>whsec_…</code> во вкладке «Подключение».
         </div>
         <div class="card">
-          <h3>Реакции на события вебхуков Mikan</h3>
-          <p class="hint">Отправка уведомлений подписчику или в чат администратора (<code>node.down</code>, <code>node.up</code>, <code>payment.refunded</code>). Доставка через надёжную очередь с повторами и DLQ.</p>
+          <h2>Реакции на события вебхуков Mikan</h2>
+          <p class="hint">Уведомления подписчику или в чат администратора (<code>node.down</code>, <code>node.up</code>, <code>payment.refunded</code>). Надёжная доставка с повторами и DLQ.</p>
           <div id="hooks-list" class="cards gap-top"></div>
         </div>
       </div>
@@ -224,62 +231,71 @@
 
     <!-- TAB 4: LOOK & TEXTS -->
     <section class="tab-panel" data-panel="look" hidden>
-      <div class="card">
-        <div class="row between wrap">
-          <div>
-            <h2>Библиотека кастомных эмодзи</h2>
-            <p class="hint">Сохраните ID эмодзи с понятными именами — они появятся в пикере ✨ во всех кнопках. Для отображения нужен Telegram Premium у владельца бота.</p>
-          </div>
-          <div class="row wrap">
-            <button type="button" class="btn small" id="lib-import-toggle">Импорт JSON</button>
-            <button type="button" class="btn small primary" id="lib-add" disabled>+ Эмодзи</button>
-          </div>
+      <div class="subtab-bar">
+        <div class="subtabs" role="tablist" aria-label="Оформление и тексты">
+          <button type="button" class="subtab active" data-subtab="emoji">Эмодзи и иконки</button>
+          <button type="button" class="subtab" data-subtab="texts">Тексты экранов</button>
         </div>
-
-        <div id="lib-import-box" class="import-box gap-top" hidden>
-          <label for="lib-import-text">Вставьте JSON (<code>{"Имя": "5397..."}</code>, <code>[{"name":"QR","id":"5247..."}]</code> или <code>emoji_ids.json</code>)</label>
-          <textarea autocomplete="off" id="lib-import-text" rows="4" spellcheck="false" placeholder='{"Подписка": "5400060968216599913", "Поддержка": "5397874997366667679"}' class="gap-top-sm"></textarea>
-          <div class="row wrap gap-top-sm">
-            <button type="button" class="btn small primary" id="lib-import-run">Импортировать</button>
-            <small id="lib-import-state" class="muted"></small>
-          </div>
-        </div>
-
-        <div class="row wrap gap-top">
-          <input autocomplete="off" type="text" id="lib-search" class="narrow-input" placeholder="Поиск по библиотеке эмодзи…" disabled>
-          <span id="lib-count" class="muted small"></span>
-        </div>
-        <div id="lib-list" class="lib-grid gap-top-sm"></div>
+        <span id="texts-count" class="muted small"></span>
       </div>
 
-      <div class="card gap-top">
-        <div class="row between wrap">
-          <div>
-            <h2>Иконки кнопок и замена эмодзи</h2>
-            <p class="hint">Применяется ко всем сообщениям и системным экранам (покупка, тарифы, устройства).</p>
+      <div class="subpanel" data-subpanel="emoji">
+        <div class="card">
+          <div class="row between wrap">
+            <div>
+              <h2>Библиотека кастомных эмодзи</h2>
+              <p class="hint">Сохраните ID эмодзи с понятными именами — они появятся в пикере ✨ во всех кнопках. Для отображения нужен Telegram Premium у владельца бота.</p>
+            </div>
+            <div class="row wrap">
+              <button type="button" class="btn small" id="lib-import-toggle">Импорт JSON</button>
+              <button type="button" class="btn small primary" id="lib-add" disabled>+ Эмодзи</button>
+            </div>
           </div>
-          <label class="switch"><input autocomplete="off" type="checkbox" id="look-on" disabled><span>Включено</span></label>
+
+          <div id="lib-import-box" class="import-box gap-top" hidden>
+            <label for="lib-import-text">Вставьте JSON (<code>{"Имя": "5397..."}</code>, <code>[{"name":"QR","id":"5247..."}]</code> или <code>emoji_ids.json</code>)</label>
+            <textarea autocomplete="off" id="lib-import-text" rows="4" spellcheck="false" placeholder='{"Подписка": "5400060968216599913", "Поддержка": "5397874997366667679"}' class="gap-top-sm"></textarea>
+            <div class="row wrap gap-top-sm">
+              <button type="button" class="btn small primary" id="lib-import-run">Импортировать</button>
+              <small id="lib-import-state" class="muted"></small>
+            </div>
+          </div>
+
+          <div class="row wrap gap-top">
+            <input autocomplete="off" type="text" id="lib-search" class="narrow-input" placeholder="Поиск по библиотеке эмодзи…" disabled>
+            <span id="lib-count" class="muted small"></span>
+          </div>
+          <div id="lib-list" class="lib-grid gap-top-sm"></div>
         </div>
-        <label class="switch gap-top-sm"><input autocomplete="off" type="checkbox" id="look-strip" disabled><span>Убирать обычный эмодзи в начале кнопки, если задана кастомная иконка</span></label>
 
-        <h3 class="gap-top">Замена эмодзи в текстах</h3>
-        <div id="emoji-map" class="gap-top-sm"></div>
-        <button type="button" class="btn small gap-top-sm" id="emoji-add" disabled>+ Замена эмодзи</button>
+        <div class="card gap-top">
+          <div class="row between wrap">
+            <div>
+              <h2>Иконки кнопок и замена эмодзи</h2>
+              <p class="hint">Применяется ко всем сообщениям и системным экранам (покупка, тарифы, устройства).</p>
+            </div>
+            <label class="switch"><input autocomplete="off" type="checkbox" id="look-on" disabled><span>Включено</span></label>
+          </div>
+          <label class="switch gap-top-sm"><input autocomplete="off" type="checkbox" id="look-strip" disabled><span>Убирать обычный эмодзи в начале кнопки, если задана кастомная иконка</span></label>
 
-        <details class="gap-top">
-          <summary><h3>Иконки и цвета системных кнопок</h3></summary>
-          <div id="sys-icons" class="icons-grid gap-top-sm"></div>
-        </details>
+          <h3 class="gap-top">Замена эмодзи в текстах</h3>
+          <div id="emoji-map" class="gap-top-sm"></div>
+          <button type="button" class="btn small gap-top-sm" id="emoji-add" disabled>+ Замена эмодзи</button>
+
+          <details class="gap-top">
+            <summary><h3>Иконки и цвета системных кнопок</h3></summary>
+            <div id="sys-icons" class="icons-grid gap-top-sm"></div>
+          </details>
+        </div>
       </div>
 
-      <div class="card gap-top">
-        <div class="row between wrap">
+      <div class="subpanel" data-subpanel="texts" hidden>
+        <div class="card">
           <h2>Тексты системных экранов</h2>
-          <span id="texts-count" class="muted small"></span>
+          <p class="hint">Переопределение встроенных текстов (экран подписки, устройств, магазина, ошибок). Пустое поле оставляет стандартный текст Mikan.</p>
+          <input autocomplete="off" type="text" id="texts-search" class="narrow-input gap-top-sm" placeholder="Поиск по текстам (Устройства, Назад, пробный)…" disabled>
+          <div id="texts-list" class="gap-top-sm"></div>
         </div>
-        <p class="hint">Переопределение встроенных текстов (экран подписки, устройств, магазина, ошибок). Пустое поле оставляет стандартный текст Mikan.</p>
-        <input autocomplete="off" type="text" id="texts-search" class="narrow-input gap-top-sm" placeholder="Поиск по текстам (Устройства, Назад, пробный)…" disabled>
-        <div id="texts-list" class="gap-top-sm"></div>
       </div>
     </section>
 
@@ -428,9 +444,12 @@
         </div>
         <button type="button" id="live-preview-back" class="btn tiny" hidden>← Назад</button>
       </div>
-      <div id="live-preview-sim" class="tg-sim gap-top-sm" hidden></div>
       <div id="live-preview-stage" class="tg-wallpaper gap-top-sm"></div>
       <p id="live-preview-tip" class="muted small gap-top-sm">Нажимайте кнопки разделов в превью, чтобы проверить переходы.</p>
+      <details id="live-preview-opts" class="pv-opts" hidden>
+        <summary>Фильтры предпросмотра (статус, тариф)</summary>
+        <div id="live-preview-sim" class="tg-sim gap-top-sm"></div>
+      </details>
     </div>
   </aside>
 </div>

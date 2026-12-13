@@ -586,12 +586,13 @@ window.K = (() => {
       backBtn.onclick = null;
     }
     const simBox = $("live-preview-sim");
+    const simOpts = $("live-preview-opts");
     if (simControls) {
       simBox.replaceChildren(...(Array.isArray(simControls) ? simControls : [simControls]));
-      simBox.hidden = false;
+      if (simOpts) simOpts.hidden = false;
     } else {
       simBox.replaceChildren();
-      simBox.hidden = true;
+      if (simOpts) simOpts.hidden = true;
     }
     stage.replaceChildren(tgPreview({ text, rows, media, sim, onNavigate, extraRows }));
     const tipNode = $("live-preview-tip");

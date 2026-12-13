@@ -197,6 +197,13 @@ window.LookTab = (() => {
 
   function init(cb) {
     onChange = cb;
+    const panel = document.querySelector('[data-panel="look"]');
+    for (const btn of panel.querySelectorAll(".subtab")) {
+      btn.onclick = () => {
+        for (const b of panel.querySelectorAll(".subtab")) b.classList.toggle("active", b === btn);
+        for (const p of panel.querySelectorAll(".subpanel")) p.hidden = p.dataset.subpanel !== btn.dataset.subtab;
+      };
+    }
     $("look-on").onchange = () => { draft.look.on = $("look-on").checked; onChange(); };
     $("look-strip").onchange = () => { draft.look.strip_emoji = $("look-strip").checked; onChange(); };
     $("lib-search").oninput = () => renderLibrary();

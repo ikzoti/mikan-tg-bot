@@ -102,8 +102,11 @@ window.MenuTab = (() => {
     health.replaceChildren();
 
     const screens = draft.screens || [];
-    if (!screens.length) {
-      box.append(el("p", { class: "empty small", text: "Разделов пока нет. Нажмите «Загрузить стандартное меню Mikan» или «+ Раздел»." }));
+    const hasScreens = screens.length > 0;
+    $("menu-populated").hidden = !hasScreens;
+    $("menu-empty").hidden = hasScreens;
+    $("menu-starter").hidden = !hasScreens;
+    if (!hasScreens) {
       return;
     }
 
@@ -211,10 +214,11 @@ window.MenuTab = (() => {
     const screens = draft.screens || [];
     const idx = screens.findIndex((s) => s.id === selectedId);
     if (idx < 0) {
-      wrap.append(el("div", { class: "card" }, el("p", { class: "empty", text: "Выберите раздел выше, нажмите «+ Раздел» или «Стандартное меню Mikan»." })));
+      wrap.hidden = true;
       syncPreview();
       return;
     }
+    wrap.hidden = false;
     const sc = screens[idx];
     sc.rows = sc.rows || [];
     const isRoot = sc.id === draft.main || sc.id === draft.expired || sc.id === draft.welcome;
@@ -266,8 +270,9 @@ window.MenuTab = (() => {
         el("div", { class: "row" }, titleEl, el("code", { text: "id: " + sc.id })),
         delBtn),
       el("div", { class: "stack gap-top" },
-        el("div", { class: "field narrow-input" }, el("label", { text: "Название раздела" }), nameIn),
-        el("label", { class: "switch" }, backCb, el("span", { text: isRoot ? "Кнопка «Назад» не показывается на корневом экране" : "Показывать кнопку «Назад» внизу раздела" })),
+        el("div", { class: "row between wrap" },
+          el("div", { class: "field", style: "flex:1;min-width:220px" }, el("label", { text: "Название раздела" }), nameIn),
+          el("label", { class: "switch", style: "margin-top:16px" }, backCb, el("span", { text: isRoot ? "Корневой экран (без «Назад»)" : "Кнопка «Назад» внизу" }))),
         el("div", { class: "field" },
           el("div", { class: "row between" }, el("label", { text: "Текст раздела" }), counter),
           markdownToolbar(ta, varKeys, () => { sc.text = ta.value; drawPreview(); onChange(); }),
@@ -283,7 +288,7 @@ window.MenuTab = (() => {
     $("menu-expired").onchange = () => { draft.expired = $("menu-expired").value; renderSidebar(); renderEditor(); onChange(); };
     $("menu-welcome").onchange = () => { draft.welcome = $("menu-welcome").value; renderSidebar(); renderEditor(); onChange(); };
 
-    $("screen-add").onclick = () => {
+    const addScreen = () => {
       const id = newID();
       draft.screens.push({ id, name: "Новый раздел", text: "", rows: [], back: true });
       if (!draft.main) draft.main = id;
@@ -293,8 +298,10 @@ window.MenuTab = (() => {
       renderEditor();
       onChange();
     };
+    $("screen-add").onclick = addScreen;
+    $("menu-empty-add").onclick = addScreen;
 
-    $("menu-starter").onclick = () => {
+    const loadStarter = () => {
       const apply = () => {
         draft = clone(view.starter_menu);
         selectedId = draft.main || (draft.screens[0]?.id || "");
@@ -310,6 +317,8 @@ window.MenuTab = (() => {
         apply();
       }
     };
+    $("menu-starter").onclick = loadStarter;
+    $("menu-empty-starter").onclick = loadStarter;
   }
 
   function applyView(v, force) {

@@ -288,10 +288,11 @@ window.NotifyTab = (() => {
 
   function init(cb) {
     onChange = cb;
-    for (const btn of document.querySelectorAll(".subtab")) {
+    const panel = document.querySelector('[data-panel="notify"]');
+    for (const btn of panel.querySelectorAll(".subtab")) {
       btn.onclick = () => {
-        for (const b of document.querySelectorAll(".subtab")) b.classList.toggle("active", b === btn);
-        for (const p of document.querySelectorAll(".subpanel")) p.hidden = p.dataset.subpanel !== btn.dataset.subtab;
+        for (const b of panel.querySelectorAll(".subtab")) b.classList.toggle("active", b === btn);
+        for (const p of panel.querySelectorAll(".subpanel")) p.hidden = p.dataset.subpanel !== btn.dataset.subtab;
       };
     }
     $("rule-add").onclick = () => {

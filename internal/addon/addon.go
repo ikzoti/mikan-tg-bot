@@ -146,12 +146,20 @@ func Handler(d Deps) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; font-src 'self' data:; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'")
 		if r.Header.Get("If-None-Match") == tag {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		ct := mime.TypeByExtension(path.Ext(file))
+		var ct string
+		switch strings.ToLower(path.Ext(file)) {
+		case ".woff2":
+			ct = "font/woff2"
+		case ".svg":
+			ct = "image/svg+xml"
+		default:
+			ct = mime.TypeByExtension(path.Ext(file))
+		}
 		if ct == "" {
 			ct = "application/octet-stream"
 		}
