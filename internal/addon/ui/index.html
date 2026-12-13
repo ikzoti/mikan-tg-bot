@@ -453,9 +453,11 @@
           <p class="hint">Выгрузка включает меню, библиотеку эмодзи, оформление, тексты, уведомления и защиту. API-ключ и секрет вебхука хранятся отдельно.</p>
           <div class="row wrap gap-top">
             <button type="button" class="btn small" id="export-btn">Выгрузить JSON</button>
-            <button type="button" class="btn small" id="export-download" hidden>Скачать .json</button>
+            <button type="button" class="btn small primary" id="export-tg">Отправить .json в Telegram</button>
             <button type="button" class="btn small" id="export-copy" hidden>Скопировать</button>
+            <button type="button" class="btn small" id="export-download" hidden>Скачать .json</button>
           </div>
+          <small id="export-state" class="muted gap-top-sm" style="display:block"></small>
           <textarea autocomplete="off" id="export-text" rows="5" readonly hidden class="gap-top-sm"></textarea>
 
           <div class="field gap-top">

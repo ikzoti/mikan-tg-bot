@@ -53,6 +53,10 @@ type Broadcaster interface {
 	Holds(ctx context.Context) bool
 }
 
+type DocumentSender interface {
+	SendBackup(ctx context.Context, chat int64, filename string, data []byte, caption string) error
+}
+
 type Deps struct {
 	WebhookURL      string
 	Connection      *integration.Connection
@@ -754,6 +758,43 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 
 	case "GET /export":
 		writeJSON(w, http.StatusOK, exportOf(d))
+
+	case "POST /export/telegram":
+		sender, ok := d.Bot.(DocumentSender)
+		if !ok || sender == nil {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "отправка файла в Telegram недоступна"})
+			return
+		}
+		var in struct {
+			Chat int64 `json:"chat"`
+		}
+		if len(c.Body) > 0 && !decodeBody(w, c.Body, &in) {
+			return
+		}
+		chat := in.Chat
+		if chat <= 0 && d.Set != nil {
+			chat = d.Set.Get().TestChat
+		}
+		if chat <= 0 {
+			writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "invalid", Message: "Укажите свой Telegram ID в блоке «Тестовые сообщения» (вкладка «API и вебхуки»)"})
+			return
+		}
+		raw, err := json.MarshalIndent(exportOf(d), "", "  ")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, apiError{Code: "internal", Message: "не удалось собрать JSON"})
+			return
+		}
+		filename := "mikan-tg-bot-settings-" + time.Now().UTC().Format("2006-01-02") + ".json"
+		caption := "Бэкап настроек mikan-tg-bot"
+		if d.Version != "" {
+			caption += " (" + d.Version + ")"
+		}
+		if err := sender.SendBackup(r.Context(), chat, filename, raw, caption); err != nil {
+			broadcastFailed(w, d, err)
+			return
+		}
+		d.Log.Info("settings backup sent to telegram", "chat", chat, "bytes", len(raw))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "filename": filename})
 
 	case "POST /import":
 		var in bundle

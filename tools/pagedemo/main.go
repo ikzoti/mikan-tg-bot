@@ -411,4 +411,9 @@ func (b *demoBot) TestMessage(_ context.Context, chat int64, m plus.Message) err
 	return nil
 }
 
+func (b *demoBot) SendBackup(_ context.Context, chat int64, filename string, data []byte, caption string) error {
+	b.log.Info("demo send backup", "chat", chat, "filename", filename, "bytes", len(data), "caption", caption)
+	return nil
+}
+
 func (b *demoBot) Holds(context.Context) bool { return b.holder }

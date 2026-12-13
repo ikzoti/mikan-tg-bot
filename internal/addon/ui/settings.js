@@ -521,21 +521,52 @@
 
   // Backup Export / Import
   let lastExport = "";
+  let sendingBackup = false;
   $("export-btn").onclick = async () => {
     if (exporting) return;
     exporting = true;
     $("export-btn").disabled = true;
+    $("export-state").textContent = "";
     try {
       const r = await rpc("GET", "/export", undefined, 20000);
       if (r.status !== 200 || !r.body || typeof r.body !== "object") { showError(failText(r)); return; }
       lastExport = JSON.stringify(r.body, null, 2);
       $("export-text").value = lastExport;
       $("export-text").hidden = false;
-      $("export-download").hidden = false;
       $("export-copy").hidden = false;
+      // Mikan renders addon UI inside <iframe sandbox="allow-scripts"> without allow-downloads;
+      // keep direct download available outside opaque sandboxed iframes.
+      $("export-download").hidden = window.origin === "null";
+      if (window.origin === "null") {
+        $("export-state").textContent = "Готово. Песочница панели Mikan не даёт браузеру скачивать файлы напрямую — используйте «Отправить .json в Telegram» или «Скопировать».";
+      }
     } finally {
       exporting = false;
       $("export-btn").disabled = false;
+    }
+  };
+  $("export-tg").onclick = async () => {
+    if (sendingBackup) return;
+    const chat = Number(draftSettings?.test_chat || 0);
+    if (!chat) {
+      $("export-state").textContent = "Укажите свой Telegram ID в блоке «Тестовые сообщения» (подвкладка «API и вебхуки»).";
+      return;
+    }
+    sendingBackup = true;
+    $("export-tg").disabled = true;
+    $("export-state").textContent = "Отправляю файл в Telegram…";
+    try {
+      const r = await rpc("POST", "/export/telegram", { chat }, 30000);
+      if (r.status === 200) {
+        const fname = (r.body && r.body.filename) || "mikan-tg-bot-settings.json";
+        $("export-state").textContent = `✅ Файл ${fname} отправлен в Telegram.`;
+        toast("Бэкап отправлен в Telegram");
+      } else {
+        $("export-state").textContent = failText(r);
+      }
+    } finally {
+      sendingBackup = false;
+      $("export-tg").disabled = false;
     }
   };
   $("export-download").onclick = () => {
@@ -546,6 +577,9 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 15000);
+    if (window.origin === "null") {
+      $("export-state").textContent = "Если скачивание не началось, песочница панели Mikan его блокирует — используйте «Отправить .json в Telegram» или «Скопировать».";
+    }
   };
   $("export-copy").onclick = () => copyText(lastExport, $("export-text"), "JSON скопирован");
   $("import-file").onchange = async (ev) => {

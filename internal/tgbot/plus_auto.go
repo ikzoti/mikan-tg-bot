@@ -1,6 +1,7 @@
 package tgbot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -520,6 +521,14 @@ func (b *Bot) TestMessage(ctx context.Context, chat int64, m plus.Message) error
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func (b *Bot) SendBackup(ctx context.Context, chat int64, filename string, data []byte, caption string) error {
+	if b.x == nil || !b.Holds(ctx) {
+		return ErrNotHolder
+	}
+	_, err := b.d.Client.SendDocument(tgate.WithPriority(ctx, "notice"), chat, filename, bytes.NewReader(data), int64(len(data)), caption)
+	return err
 }
 
 var Vars = []struct {
