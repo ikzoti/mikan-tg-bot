@@ -267,50 +267,81 @@ func (b *Bot) BroadcastRun(ctx context.Context) {
 		return
 	}
 	r := b.bc()
-	t := time.NewTicker(5 * time.Second)
-	defer t.Stop()
+	cleaned := false
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
 	for {
-		if err := b.bcastStep(ctx); err != nil && ctx.Err() == nil {
+		wait := 2 * time.Minute
+		active, err := b.bcastStep(ctx, &cleaned)
+		if err != nil && ctx.Err() == nil {
 			b.x.auto.warn(b.d.Log, "broadcast step", "err", err)
+			wait = 15 * time.Second
+		} else if active {
+			wait = 5 * time.Second
+		} else if !b.x.e.Chats.Loaded() {
+			wait = 3 * time.Second
 		}
+		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-timer.C:
 		case <-r.wake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		}
 	}
 }
 
-func (b *Bot) bcastStep(ctx context.Context) error {
+func (b *Bot) bcastStep(ctx context.Context, cleaned *bool) (bool, error) {
 	if !b.x.e.Chats.Loaded() {
-		return nil
+		return false, nil
 	}
 	st := b.x.e.Broadcasts
 	r := b.bc()
 	r.mu.Lock()
 	j, err := st.Job(ctx)
-	if err != nil || !j.Active() {
+	if err != nil {
 		r.mu.Unlock()
-		return err
+		return false, err
+	}
+	if !*cleaned {
+		*cleaned = true
+		keepID := ""
+		if j.Active() {
+			keepID = j.ID
+		}
+		go func(id string) {
+			cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			st.Leftovers(cctx, id)
+		}(keepID)
+	}
+	if !j.Active() {
+		r.mu.Unlock()
+		return false, nil
 	}
 	if j.State == plus.BcastScheduled {
 		if b.d.Now().Unix() < j.At {
 			r.mu.Unlock()
-			return nil
+			return true, nil
 		}
 		if err := b.begin(ctx, j); err != nil {
 			j.State, j.Finished, j.Error = plus.BcastCancelled, b.d.Now().Unix(), err.Error()
 			r.mu.Unlock()
-			return st.Done(ctx, j)
+			return false, st.Done(ctx, j)
 		}
 		if err := st.Save(ctx, j); err != nil {
 			r.mu.Unlock()
-			return err
+			return true, err
 		}
 	}
 	r.mu.Unlock()
-	return b.sendJob(ctx, j)
+	return true, b.sendJob(ctx, j)
 }
 
 type progress struct {

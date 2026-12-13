@@ -22,13 +22,15 @@ import (
 )
 
 const (
-	queuePrefix = "hook.queue."
-	donePrefix  = "hook.done."
-	dlqPrefix   = "hook.dlq."
-	maxAttempts = 8
-	recentLimit = 50
-	dlqTTL      = 14 * 24 * time.Hour
-	doneTTL     = 8 * 24 * time.Hour
+	queuePrefix      = "hook.queue."
+	donePrefix       = "hook.done."
+	dlqPrefix        = "hook.dlq."
+	maxAttempts      = 8
+	recentLimit      = 50
+	dlqTTL           = 14 * 24 * time.Hour
+	doneTTL          = 8 * 24 * time.Hour
+	idleDrainInterval = time.Minute
+	errDrainInterval  = 10 * time.Second
 )
 
 type queuedEvent struct {
@@ -186,13 +188,15 @@ func (q *Inbox) poke() {
 }
 
 func (q *Inbox) Run(ctx context.Context, log *slog.Logger, deliver ...func(context.Context, events.Event) error) {
-	timer := time.NewTimer(5 * time.Second)
+	timer := time.NewTimer(idleDrainInterval)
 	defer timer.Stop()
 	for ctx.Err() == nil {
-		if err := q.drain(ctx, log, deliver...); err != nil && ctx.Err() == nil {
+		wait, err := q.drain(ctx, log, deliver...)
+		if err != nil && ctx.Err() == nil {
 			log.Warn("webhook drain", "err", err)
+			wait = errDrainInterval
 		}
-		timer.Reset(5 * time.Second)
+		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 			return
@@ -223,15 +227,23 @@ func retryDelay(attempt int) time.Duration {
 	}
 }
 
-func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(context.Context, events.Event) error) error {
+func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(context.Context, events.Event) error) (time.Duration, error) {
 	keys, err := q.kv.Keys(ctx, queuePrefix)
 	if err != nil {
-		return err
+		return errDrainInterval, err
+	}
+	nextWait := idleDrainInterval
+	noteWait := func(untilUnix int64, now time.Time) {
+		if d := time.Until(time.Unix(untilUnix, 0)); untilUnix > now.Unix() {
+			if d = time.Unix(untilUnix, 0).Sub(now); d < nextWait {
+				nextWait = max(d, time.Second)
+			}
+		}
 	}
 	now := q.now()
 	for _, key := range keys {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return errDrainInterval, ctx.Err()
 		}
 		idSuffix := strings.TrimPrefix(key, queuePrefix)
 		doneKey := donePrefix + idSuffix
@@ -241,14 +253,14 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 			continue
 		}
 		if !errors.Is(err, plus.ErrNotFound) {
-			return err
+			return errDrainInterval, err
 		}
 		data, _, err := q.kv.Get(ctx, key)
 		if errors.Is(err, plus.ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return err
+			return errDrainInterval, err
 		}
 		var item queuedEvent
 		if err := json.Unmarshal(data, &item); err != nil {
@@ -259,6 +271,7 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 		}
 		if item.NextAt > now.Unix() {
 			// Waiting for backoff; continue draining other events without head-of-line blocking.
+			noteWait(item.NextAt, now)
 			continue
 		}
 		var deliverErr error
@@ -285,6 +298,7 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 				}
 			} else {
 				item.NextAt = now.Add(retryDelay(item.Attempts)).Unix()
+				noteWait(item.NextAt, now)
 				if updated, mErr := json.Marshal(item); mErr == nil {
 					_, _ = q.kv.Put(ctx, key, updated, 0, 0)
 				}
@@ -304,7 +318,7 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 			continue
 		}
 		if _, err := q.kv.Put(ctx, doneKey, []byte("1"), 0, doneTTL); err != nil {
-			return err
+			return errDrainInterval, err
 		}
 		_ = q.kv.Delete(ctx, key)
 		q.record(LogEntry{
@@ -315,7 +329,7 @@ func (q *Inbox) drain(ctx context.Context, log *slog.Logger, deliver ...func(con
 			Attempts: item.Attempts + 1,
 		})
 	}
-	return nil
+	return nextWait, nil
 }
 
 func (q *Inbox) moveToDLQ(ctx context.Context, idSuffix string, item queuedEvent, reason string) {

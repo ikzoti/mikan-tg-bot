@@ -312,16 +312,24 @@ func (b *Bot) seen(up tgate.Update) {
 
 func (b *Bot) AnswerAll(ctx context.Context, ups []tgate.Update) {
 	for _, up := range ups {
-		if q := up.CallbackQuery; q != nil && q.Message != nil && isPrivateChat(q.Message.Chat) {
-			b.answer(ctx, q.ID)
+		q := up.CallbackQuery
+		if q == nil || q.Message == nil || q.From.IsBot || !isPrivateChat(q.Message.Chat) {
+			continue
 		}
+		if b.d.Guard != nil && b.d.Guard.IsRateLimited(q.Message.Chat.ID) {
+			continue
+		}
+		b.answer(ctx, q.ID)
 	}
 }
 
 type answerSet struct {
 	sync.Mutex
-	ids map[string]time.Time
+	ids    map[string]time.Time
+	lastGC time.Time
 }
+
+const maxAnsweredIDs = 5000
 
 func (b *Bot) firstAnswer(id string) bool {
 	if b.x == nil {
@@ -337,14 +345,21 @@ func (b *Bot) firstAnswer(id string) bool {
 	if _, ok := a.ids[id]; ok {
 		return false
 	}
-	a.ids[id] = now
-	if len(a.ids) > 2000 {
+	if len(a.ids) > 2000 && now.Sub(a.lastGC) >= time.Minute {
+		a.lastGC = now
 		for k, at := range a.ids {
 			if now.Sub(at) > 5*time.Minute {
 				delete(a.ids, k)
 			}
 		}
 	}
+	if len(a.ids) >= maxAnsweredIDs {
+		for k := range a.ids {
+			delete(a.ids, k)
+			break
+		}
+	}
+	a.ids[id] = now
 	return true
 }
 

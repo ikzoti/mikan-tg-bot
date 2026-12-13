@@ -115,9 +115,20 @@ func (r *Remote) UserOfAddress(ctx context.Context, urlPath string) (int64, bool
 	return id, ok
 }
 
+func (r *Remote) invalidateSDK(ctx context.Context, userID int64) {
+	if r.sdk == nil {
+		return
+	}
+	var ok bool
+	_ = r.sdk.call(ctx, "Invalidate", []any{userID}, &ok)
+}
+
 func (r *Remote) Link(ctx context.Context, tgID, userID int64) (Linked, error) {
 	var l Linked
 	err := r.call(ctx, "Link", []any{tgID, userID}, &l)
+	if err == nil {
+		r.invalidateSDK(ctx, userID)
+	}
 	return l, err
 }
 
@@ -128,11 +139,19 @@ func (r *Remote) Owner(ctx context.Context, userID int64) (int64, error) {
 }
 
 func (r *Remote) Transfer(ctx context.Context, userID, to int64) error {
-	return r.call(ctx, "Transfer", []any{userID, to})
+	err := r.call(ctx, "Transfer", []any{userID, to})
+	if err == nil {
+		r.invalidateSDK(ctx, userID)
+	}
+	return err
 }
 
 func (r *Remote) Unlink(ctx context.Context, userID int64) error {
-	return r.call(ctx, "Unlink", []any{userID})
+	err := r.call(ctx, "Unlink", []any{userID})
+	if err == nil {
+		r.invalidateSDK(ctx, userID)
+	}
+	return err
 }
 
 func (r *Remote) User(ctx context.Context, id int64) (db.User, error) {
@@ -189,7 +208,11 @@ func (r *Remote) UnbindState(ctx context.Context, userID int64) (domain.UnbindSt
 }
 
 func (r *Remote) Unbind(ctx context.Context, userID, deviceID int64) error {
-	return r.call(ctx, "Unbind", []any{userID, deviceID})
+	err := r.call(ctx, "Unbind", []any{userID, deviceID})
+	if err == nil {
+		r.invalidateSDK(ctx, userID)
+	}
+	return err
 }
 
 func (r *Remote) ReissueState(ctx context.Context, userID int64) (domain.ReissueState, error) {
@@ -199,7 +222,11 @@ func (r *Remote) ReissueState(ctx context.Context, userID int64) (domain.Reissue
 }
 
 func (r *Remote) Reissue(ctx context.Context, userID int64) error {
-	return r.call(ctx, "Reissue", []any{userID})
+	err := r.call(ctx, "Reissue", []any{userID})
+	if err == nil {
+		r.invalidateSDK(ctx, userID)
+	}
+	return err
 }
 
 func (r *Remote) Shop() Shop { return r.shop }

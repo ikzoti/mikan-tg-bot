@@ -75,8 +75,12 @@ func TestWebhookNoHeadOfLineBlockingAndDLQ(t *testing.T) {
 	}
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := inbox.drain(context.Background(), log, deliver); err != nil {
+	wait, err := inbox.drain(context.Background(), log, deliver)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if wait >= idleDrainInterval {
+		t.Fatalf("expected short retry wait after failure, got %v", wait)
 	}
 	// Event 2 MUST be delivered immediately even though Event 1 failed!
 	if len(delivered) != 1 || delivered[0] != 2 {
@@ -86,7 +90,7 @@ func TestWebhookNoHeadOfLineBlockingAndDLQ(t *testing.T) {
 	// Exhaust retries on Event 1 so it moves to DLQ.
 	for i := 1; i < maxAttempts; i++ {
 		now = now.Add(20 * time.Minute)
-		if err := inbox.drain(context.Background(), log, deliver); err != nil {
+		if _, err := inbox.drain(context.Background(), log, deliver); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -104,8 +108,12 @@ func TestWebhookNoHeadOfLineBlockingAndDLQ(t *testing.T) {
 	if err := inbox.RetryDLQ(context.Background(), diag.DLQ[0].Key); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.drain(context.Background(), log, deliver); err != nil {
+	wait, err = inbox.drain(context.Background(), log, deliver)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if wait != idleDrainInterval {
+		t.Fatalf("expected idle drain wait %v when queue is empty, got %v", idleDrainInterval, wait)
 	}
 	if len(delivered) != 2 || delivered[1] != 1 {
 		t.Fatalf("delivered after DLQ retry = %v, want [2, 1]", delivered)

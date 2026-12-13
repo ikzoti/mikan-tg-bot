@@ -151,7 +151,10 @@ func (c *Client) do(parent context.Context, req *http.Request, out any) error {
 	if err != nil {
 		return unreachable(parent, err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+	}()
 	var r struct {
 		OK          bool            `json:"ok"`
 		Result      json.RawMessage `json:"result"`
@@ -161,7 +164,7 @@ func (c *Client) do(parent context.Context, req *http.Request, out any) error {
 			RetryAfter int `json:"retry_after"`
 		} `json:"parameters"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(&r); err != nil {
 		return fmt.Errorf("%w: HTTP %d is not a Bot API answer", ErrUnreachable, resp.StatusCode)
 	}
 	if !r.OK {
@@ -284,18 +287,7 @@ type Update struct {
 	Message          *Message          `json:"message"`
 	CallbackQuery    *CallbackQuery    `json:"callback_query"`
 	PreCheckoutQuery *PreCheckoutQuery `json:"pre_checkout_query"`
-	// Raw is the update as Telegram sent it: a bot addon gets it whole, with what these
-	// types leave out.
-	Raw json.RawMessage `json:"-"`
-}
-
-func (u *Update) UnmarshalJSON(b []byte) error {
-	type plain Update
-	if err := json.Unmarshal(b, (*plain)(u)); err != nil {
-		return err
-	}
-	u.Raw = append(json.RawMessage(nil), b...)
-	return nil
+	Raw              json.RawMessage   `json:"-"`
 }
 
 // Button is an inline keyboard button: one of callback data, a link or the Mini App.
@@ -936,24 +928,45 @@ func (o *Outbox) Run(ctx context.Context) {
 func (o *Outbox) Stopped() <-chan struct{} { return o.stopped }
 
 func (o *Outbox) work(ctx context.Context) {
+	t := time.NewTimer(time.Hour)
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	defer t.Stop()
 	for ctx.Err() == nil {
 		j, wait := o.next()
 		if j == nil {
-			t := time.NewTimer(wait)
+			t.Reset(wait)
 			select {
 			case <-ctx.Done():
-				t.Stop()
 				return
 			case <-o.wake:
-				t.Stop()
+				if !t.Stop() {
+					select {
+					case <-t.C:
+					default:
+					}
+				}
 			case <-t.C:
 			}
 			continue
 		}
-		err := j.do(ctx, o.c)
+		err := o.runJob(ctx, j)
 		o.finish(j, err)
 		o.poke() // the chat is free for its next job
 	}
+}
+
+func (o *Outbox) runJob(ctx context.Context, j *job) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("outbox panic: %v", r)
+		}
+	}()
+	return j.do(ctx, o.c)
 }
 
 func (o *Outbox) finish(j *job, err error) {
@@ -996,9 +1009,11 @@ func (o *Outbox) finish(j *job, err error) {
 		// Back to the head of its lane: it keeps its turn.
 		o.queues[j.prio].PushFront(j)
 	}
-	for chat, t := range o.chatOff {
-		if !now.Before(t) {
-			delete(o.chatOff, chat)
+	if len(o.chatOff) > 0 {
+		for chat, t := range o.chatOff {
+			if !now.Before(t) {
+				delete(o.chatOff, chat)
+			}
 		}
 	}
 	if len(o.chats) > 5000 {

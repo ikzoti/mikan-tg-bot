@@ -2,6 +2,8 @@ import { createClient } from "@getmikan/sdk";
 
 const REQUEST_TIMEOUT_MS = 25000;
 const CACHE_TTL_MS = 15000;
+const ENTITY_TTL_MS = 2000;
+const MAX_ENTITY_CACHE = 256;
 
 const integer = (value) => ({ Int64: value ?? 0, Valid: value != null });
 const unix = (value) => (value ? Math.floor(Date.parse(value) / 1000) : null);
@@ -68,8 +70,33 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
     }
   }
 
-  const one = (id) => get("/users/{id}", { path: { id } });
-  const devices = (id) => get("/users/{id}/bound-devices", { path: { id } });
+  // Short-lived bounded coalescing cache avoids duplicate /users/{id} and /bound-devices
+  // round-trips while rendering a single Telegram screen (User + GrantsLeft + DeviceCount + SubURL).
+  const entityCache = new Map();
+  async function cachedEntity(key, load) {
+    const now = Date.now();
+    const entry = entityCache.get(key);
+    if (entry && entry.until > now) return entry.value;
+    if (entityCache.size >= MAX_ENTITY_CACHE) {
+      for (const [k, v] of entityCache) {
+        if (v.until <= now) entityCache.delete(k);
+      }
+      if (entityCache.size >= MAX_ENTITY_CACHE) {
+        entityCache.delete(entityCache.keys().next().value);
+      }
+    }
+    const value = load();
+    entityCache.set(key, { value, until: now + ENTITY_TTL_MS });
+    try {
+      return await value;
+    } catch (error) {
+      entityCache.delete(key);
+      throw error;
+    }
+  }
+
+  const one = (id) => cachedEntity(`u:${id}`, () => get("/users/{id}", { path: { id } }));
+  const devices = (id) => cachedEntity(`d:${id}`, () => get("/users/{id}/bound-devices", { path: { id } }));
   const plans = () => cached("/tariffs");
 
   function subscription(u, tariffs) {
@@ -186,6 +213,14 @@ export function panel(baseUrl, apiKey, fetchImpl = fetch) {
             ResetStrategy: t.reset_strategy,
           };
         }
+        case "Invalidate":
+          if (id) {
+            entityCache.delete(`u:${id}`);
+            entityCache.delete(`d:${id}`);
+          } else {
+            entityCache.clear();
+          }
+          return true;
         default:
           throw Object.assign(new Error("unknown SDK operation"), { status: 404 });
       }

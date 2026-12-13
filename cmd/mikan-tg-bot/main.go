@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"sync"
@@ -63,13 +65,29 @@ type addon struct {
 	extra   []func(ctx context.Context)
 }
 
+func newLoopbackTransport() *http.Transport {
+	return &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     60 * time.Second,
+		DisableCompression:  true,
+	}
+}
+
 func newAddon(panelURL, panelToken, botURL, botToken string, log *slog.Logger) *addon {
 	a := &addon{log: log}
-	a.kv = plus.NewKV(panelURL, panelToken, nil)
-	a.client = tgate.NewClient(botURL, botToken, nil)
+	tr := newLoopbackTransport()
+	kvClient := &http.Client{Transport: tr, Timeout: 15 * time.Second}
+	rpcClient := &http.Client{Transport: tr, Timeout: time.Minute}
+	a.kv = plus.NewKV(panelURL, panelToken, kvClient)
+	a.client = tgate.NewClient(botURL, botToken, tr)
 	a.out = tgate.NewOutbox(a.client, tgate.DefaultLimits, time.Now, func(int64) {},
 		func(err error) { log.Warn("send", "err", err) })
-	a.backend = tgbot.NewRemote(panelURL, panelToken, nil)
+	a.backend = tgbot.NewRemote(panelURL, panelToken, rpcClient)
 	a.bot = tgbot.New(tgbot.Deps{
 		Backend: a.backend,
 		Client:  a.client,
@@ -111,7 +129,7 @@ func (a *addon) setUp(ctx context.Context) {
 }
 
 func (a *addon) updates(ctx context.Context) {
-	pool := newUpdatePool(a.bot.Update)
+	pool := newUpdatePool(a.bot.Update).withLog(a.log)
 	pool.Start(ctx)
 	defer pool.Stop()
 

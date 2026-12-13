@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -32,10 +33,15 @@ type Connection struct {
 }
 
 func New(kv *plus.KV, socket string) *Connection {
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
 	return &Connection{kv: kv, transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", socket)
+			return dialer.DialContext(ctx, "unix", socket)
 		},
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     60 * time.Second,
+		DisableCompression:  true,
 	}}
 }
 
@@ -75,7 +81,7 @@ func (c *Connection) Save(ctx context.Context, edit Credentials) error {
 		edit.Base = strings.TrimRight(strings.TrimSpace(edit.Base), "/")
 		edit.Key = strings.TrimSpace(edit.Key)
 		u, err := url.Parse(edit.Base)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		if len(edit.Base) > 512 || len(edit.Key) > 256 || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
 			!strings.HasSuffix(u.Path, "/api/v1") || !strings.HasPrefix(edit.Key, "mk_") || strings.ContainsAny(edit.Key, " \r\n\t") {
 			return errors.New("введите HTTPS-адрес API до /api/v1 и ключ mk_…")
 		}
@@ -88,6 +94,7 @@ func (c *Connection) Save(ctx context.Context, edit Credentials) error {
 		if err != nil {
 			return errors.New("процесс SDK недоступен")
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("панель не приняла адрес или ключ SDK (HTTP %d)", resp.StatusCode)

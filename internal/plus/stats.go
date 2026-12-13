@@ -98,13 +98,10 @@ func (s *Stats) Pressed(key string, tgID int64) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Only count clicks for known tags (already sent) or bounded new keys to prevent KV/RAM spoofing.
+	// Only count clicks for tags that were actually sent by the bot (prevents forged callback KV/RAM pollution).
 	c, exists := s.counts[key]
 	if !exists {
-		if len(s.counts) >= maxStatKeys {
-			return
-		}
-		c.Since = s.now().Unix()
+		return
 	}
 	c.Presses++
 	if tgID > 0 {

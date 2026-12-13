@@ -85,6 +85,7 @@ const server = http.createServer(async (req, res) => {
 
 server.requestTimeout = 30000;
 server.headersTimeout = 10000;
+server.keepAliveTimeout = 60000;
 
 await new Promise((ok, fail) => server.once("error", fail).listen(socket, ok));
 if (process.platform !== "win32") {

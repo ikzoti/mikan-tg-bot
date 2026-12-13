@@ -10,7 +10,9 @@ ExecStart=/usr/bin/node /opt/mikan-tg-bot/service/main.js
 Environment=BOT_ADDON_STATE=/opt/mikan/addons/state.json
 Environment=BOT_ADDON_ID=mikan-tg-bot
 Environment=BOT_LISTEN=127.0.0.1:18495
-Environment=NODE_OPTIONS=--max-old-space-size=64
+Environment=GOMEMLIMIT=96MiB
+Environment=GOGC=50
+Environment="NODE_OPTIONS=--max-old-space-size=48 --no-warnings"
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

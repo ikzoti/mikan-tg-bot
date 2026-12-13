@@ -11,7 +11,7 @@ import (
 )
 
 const settingsKey = "settings"
-const refreshEvery = 30 * time.Second
+const refreshEvery = 2 * time.Minute
 
 // Store keeps Settings in Panel KV and caches the current version in memory.
 type Store struct {
@@ -21,6 +21,7 @@ type Store struct {
 	cur      atomic.Pointer[Settings]
 	loaded   atomic.Bool
 	save     sync.Mutex
+	ver      int64
 	check    func(*Settings) error
 	onChange func(*Settings)
 }
@@ -41,10 +42,14 @@ func (s *Store) Loaded() bool   { return s.loaded.Load() }
 func (s *Store) Load(ctx context.Context) error {
 	s.save.Lock()
 	defer s.save.Unlock()
-	b, _, err := s.kv.Get(ctx, settingsKey)
+	b, ver, err := s.kv.Get(ctx, settingsKey)
 	if errors.Is(err, ErrNotFound) {
+		if s.loaded.Load() && s.ver == -1 {
+			return nil
+		}
 		d := Default()
 		s.cur.Store(&d)
+		s.ver = -1
 		s.loaded.Store(true)
 		if s.onChange != nil {
 			s.onChange(&d)
@@ -54,12 +59,16 @@ func (s *Store) Load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if s.loaded.Load() && ver > 0 && ver == s.ver {
+		return nil
+	}
 	var next Settings
 	if err := json.Unmarshal(b, &next); err != nil {
 		return err
 	}
 	next.Normalize()
 	s.cur.Store(&next)
+	s.ver = ver
 	s.loaded.Store(true)
 	if s.onChange != nil {
 		s.onChange(&next)
@@ -113,10 +122,12 @@ func (s *Store) Save(ctx context.Context, next Settings) (*Settings, error) {
 	if len(b) > 64<<10 {
 		return nil, &FieldError{"", "настройки превысили лимит KV панели (64 КБ)"}
 	}
-	if _, err := s.kv.Put(ctx, settingsKey, b, 0, 0); err != nil {
+	ver, err := s.kv.Put(ctx, settingsKey, b, 0, 0)
+	if err != nil {
 		return nil, err
 	}
 	s.cur.Store(&next)
+	s.ver = ver
 	s.loaded.Store(true)
 	if s.onChange != nil {
 		s.onChange(&next)

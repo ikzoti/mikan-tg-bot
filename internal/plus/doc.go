@@ -22,6 +22,7 @@ type Doc[T any] struct {
 	cur    atomic.Pointer[T]
 	loaded atomic.Bool
 	save   sync.Mutex
+	ver    int64
 }
 
 func newDoc[T any](kv *KV, key string, log *slog.Logger, def func() T, norm func(*T), valid func(next, prev *T) error) *Doc[T] {
@@ -60,19 +61,27 @@ func (d *Doc[T]) Loaded() bool { return d.loaded.Load() }
 func (d *Doc[T]) Load(ctx context.Context) error {
 	d.save.Lock()
 	defer d.save.Unlock()
-	b, _, err := d.kv.Get(ctx, d.key)
+	b, ver, err := d.kv.Get(ctx, d.key)
 	next := d.def()
 	switch {
 	case errors.Is(err, ErrNotFound):
+		if d.loaded.Load() && d.ver == -1 {
+			return nil
+		}
+		ver = -1
 	case err != nil:
 		return err
 	default:
+		if d.loaded.Load() && ver > 0 && ver == d.ver {
+			return nil
+		}
 		if err := json.Unmarshal(b, &next); err != nil {
 			return err
 		}
 	}
 	d.norm(&next)
 	d.cur.Store(&next)
+	d.ver = ver
 	d.loaded.Store(true)
 	return nil
 }
@@ -120,10 +129,12 @@ func (d *Doc[T]) Save(ctx context.Context, next T, stamp func(*T, int64)) (*T, e
 	if len(b) > 64<<10 {
 		return nil, &FieldError{"", "слишком много данных: ограничение KV панели — 64 КБ, сократите тексты"}
 	}
-	if _, err := d.kv.Put(ctx, d.key, b, 0, 0); err != nil {
+	ver, err := d.kv.Put(ctx, d.key, b, 0, 0)
+	if err != nil {
 		return nil, err
 	}
 	d.cur.Store(&next)
+	d.ver = ver
 	d.loaded.Store(true)
 	return &next, nil
 }

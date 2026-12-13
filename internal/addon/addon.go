@@ -90,7 +90,14 @@ func Serve(ctx context.Context, listen string, d Deps) error {
 	if d.WebhookURL == "" {
 		d.WebhookURL = "http://" + net.JoinHostPort("127.0.0.1", port) + "/webhooks/mikan"
 	}
-	srv := &http.Server{Handler: Handler(d), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Handler:           Handler(d),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -105,6 +112,7 @@ func Serve(ctx context.Context, listen string, d Deps) error {
 
 func Handler(d Deps) http.Handler {
 	tok := &tokenCache{path: d.State, id: d.ID, fixed: d.Token}
+	sc := &statusCache{}
 	files, _ := fs.Sub(uiFiles, "ui")
 	etags := map[string]string{}
 	_ = fs.WalkDir(files, ".", func(p string, e fs.DirEntry, err error) error {
@@ -167,7 +175,7 @@ func Handler(d Deps) http.Handler {
 		w.Header().Set("Content-Type", ct)
 		_, _ = w.Write(b)
 	})
-	mux.HandleFunc("POST /v2/ui/rpc", func(w http.ResponseWriter, r *http.Request) { rpc(w, r, d) })
+	mux.HandleFunc("POST /v2/ui/rpc", func(w http.ResponseWriter, r *http.Request) { rpc(w, r, d, sc) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.RawPath, "..") {
 			writeJSON(w, http.StatusNotFound, apiError{Code: "not_found"})
@@ -259,7 +267,28 @@ type diagnosticsResponse struct {
 	Webhook   integration.DiagnosticsView `json:"webhook"`
 }
 
-func status(ctx context.Context, d Deps) statusView {
+type statusCache struct {
+	mu              sync.Mutex
+	at              time.Time
+	sdkReady        bool
+	brand           string
+	builtinDefaults map[string]string
+	panelNotify     map[string]bool
+	tariffs         []string
+}
+
+const statusCacheTTL = 20 * time.Second
+
+func (sc *statusCache) invalidate() {
+	if sc == nil {
+		return
+	}
+	sc.mu.Lock()
+	sc.at = time.Time{}
+	sc.mu.Unlock()
+}
+
+func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 	v := statusView{
 		Version:     d.Version,
 		Loaded:      d.Set.Loaded(),
@@ -285,11 +314,6 @@ func status(ctx context.Context, d Deps) statusView {
 		v.SDKReady = cfg.Key != ""
 		v.HookReady = cfg.Secret != ""
 	}
-	if d.Brand != nil && v.SDKReady {
-		bctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		v.Brand = strings.TrimSpace(d.Brand(bctx))
-		cancel()
-	}
 	if d.Texts != nil {
 		v.Texts = d.Texts()
 	}
@@ -297,11 +321,6 @@ func status(ctx context.Context, d Deps) statusView {
 		if text, at := d.Refused(); text != "" {
 			v.Refused = &refusedView{Text: text, At: at.Unix()}
 		}
-	}
-	if d.BuiltinDefaults != nil {
-		bctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		v.BuiltinDefaults, v.PanelNotify = d.BuiltinDefaults(bctx), d.PanelNotify(bctx)
-		cancel()
 	}
 	if d.Users != nil {
 		if byTg, at, err := d.Users.Snapshot(); err == nil {
@@ -318,19 +337,59 @@ func status(ctx context.Context, d Deps) statusView {
 			slices.Sort(v.Tariffs)
 		}
 	}
-	if d.Connection != nil && v.SDKReady && d.Users != nil {
-		tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		if names, err := d.Users.TariffNames(tctx); err == nil {
-			clean := make([]string, 0, len(names))
-			for _, n := range names {
-				if n = strings.TrimSpace(n); n != "" {
-					clean = append(clean, n)
-				}
+
+	// Serve slow panel/SDK metadata from a short TTL cache so 15s UI refreshes stay instant.
+	cacheHit := false
+	if sc != nil {
+		sc.mu.Lock()
+		if !sc.at.IsZero() && time.Since(sc.at) < statusCacheTTL && sc.sdkReady == v.SDKReady {
+			v.Brand = sc.brand
+			v.BuiltinDefaults = sc.builtinDefaults
+			v.PanelNotify = sc.panelNotify
+			if len(sc.tariffs) > 0 {
+				v.Tariffs = slices.Clone(sc.tariffs)
 			}
-			slices.Sort(clean)
-			v.Tariffs = slices.Compact(clean)
+			cacheHit = true
 		}
-		cancel()
+		sc.mu.Unlock()
+	}
+	if !cacheHit {
+		if d.Brand != nil && v.SDKReady {
+			bctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			v.Brand = strings.TrimSpace(d.Brand(bctx))
+			cancel()
+		}
+		if d.BuiltinDefaults != nil {
+			bctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			v.BuiltinDefaults, v.PanelNotify = d.BuiltinDefaults(bctx), d.PanelNotify(bctx)
+			cancel()
+		}
+		var sdkTariffs []string
+		if d.Connection != nil && v.SDKReady && d.Users != nil {
+			tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if names, err := d.Users.TariffNames(tctx); err == nil {
+				clean := make([]string, 0, len(names))
+				for _, n := range names {
+					if n = strings.TrimSpace(n); n != "" {
+						clean = append(clean, n)
+					}
+				}
+				slices.Sort(clean)
+				sdkTariffs = slices.Compact(clean)
+				v.Tariffs = slices.Clone(sdkTariffs)
+			}
+			cancel()
+		}
+		if sc != nil {
+			sc.mu.Lock()
+			sc.at = time.Now()
+			sc.sdkReady = v.SDKReady
+			sc.brand = v.Brand
+			sc.builtinDefaults = v.BuiltinDefaults
+			sc.panelNotify = v.PanelNotify
+			sc.tariffs = sdkTariffs
+			sc.mu.Unlock()
+		}
 	}
 	if d.Bot != nil {
 		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -413,7 +472,7 @@ func broadcastStatus(ctx context.Context, d Deps) (broadcastView, error) {
 	return v, nil
 }
 
-func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
+func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 	var c rpcCall
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxRPCBody)).Decode(&c); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Code: "bad_request", Message: "ожидался корректный JSON (до 1 МБ)"})
@@ -433,6 +492,7 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
 			writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "integration", Message: err.Error()})
 			return
 		}
+		sc.invalidate()
 		cfg, _ := d.Connection.Get(r.Context())
 		if cfg.Key != "" && d.Users != nil {
 			d.Users.Wake()
@@ -440,7 +500,7 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "sdk_ready": cfg.Key != "", "hook_ready": cfg.Secret != ""})
 
 	case "GET /status":
-		writeJSON(w, http.StatusOK, status(r.Context(), d))
+		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
 
 	case "GET /diagnostics":
 		writeJSON(w, http.StatusOK, diagnostics(r.Context(), d))
@@ -499,6 +559,7 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
 			saveFailed(w, d, "settings", err)
 			return
 		}
+		sc.invalidate()
 		d.Log.Info("settings saved")
 		if d.Saved != nil {
 			go func() {
@@ -507,7 +568,7 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
 				d.Saved(ctx)
 			}()
 		}
-		writeJSON(w, http.StatusOK, status(r.Context(), d))
+		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
 
 	case "PUT /menu":
 		var next plus.Menu
@@ -519,7 +580,7 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
 			return
 		}
 		d.Log.Info("menu saved")
-		writeJSON(w, http.StatusOK, status(r.Context(), d))
+		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
 
 	case "PUT /auto":
 		var next plus.Auto
@@ -531,7 +592,7 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
 			return
 		}
 		d.Log.Info("automations saved")
-		writeJSON(w, http.StatusOK, status(r.Context(), d))
+		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
 
 	case "GET /broadcast":
 		v, err := broadcastStatus(r.Context(), d)
@@ -616,8 +677,16 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
 			saveFailed(w, d, "import", err)
 			return
 		}
+		sc.invalidate()
 		d.Log.Info("settings bundle imported")
-		writeJSON(w, http.StatusOK, status(r.Context(), d))
+		if in.Settings != nil && d.Saved != nil {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				d.Saved(ctx)
+			}()
+		}
+		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
 
 	case "POST /test":
 		var in struct {

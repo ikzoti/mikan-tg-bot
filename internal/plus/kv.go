@@ -139,6 +139,7 @@ func (k *KV) Keys(ctx context.Context, prefix string) ([]string, error) {
 			Next string `json:"next"`
 		}
 		err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&page)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("kv list: HTTP %d", resp.StatusCode)

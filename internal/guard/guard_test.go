@@ -72,3 +72,37 @@ func TestDisabledGuardAllowsAll(t *testing.T) {
 		}
 	}
 }
+
+func TestIsRateLimitedDoesNotConsumeTokens(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	g := New(Config{Enabled: true, MsgRate: 1, MsgBurst: 2}, func() time.Time { return now })
+
+	if g.IsRateLimited(55) {
+		t.Fatal("fresh user must not be rate limited")
+	}
+	if !g.AllowInteraction(55) || !g.AllowInteraction(55) {
+		t.Fatal("first 2 interactions should pass")
+	}
+	if !g.IsRateLimited(55) {
+		t.Fatal("user should be rate limited after exhausting burst")
+	}
+	// Calling IsRateLimited must not increment RateLimited counter.
+	if m := g.Snapshot(); m.RateLimited != 0 {
+		t.Fatalf("IsRateLimited mutated RateLimited = %d, want 0", m.RateLimited)
+	}
+}
+
+func TestGuardBoundedMemoryUnderRandomIDFlood(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	g := New(DefaultConfig(), func() time.Time { return now })
+
+	for id := int64(1); id <= maxGuardEntries+2500; id++ {
+		g.AllowInteraction(id)
+	}
+	g.mu.Lock()
+	n := len(g.users)
+	g.mu.Unlock()
+	if n > maxGuardEntries {
+		t.Fatalf("users map grew to %d, exceeds hard cap %d", n, maxGuardEntries)
+	}
+}

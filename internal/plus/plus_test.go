@@ -26,11 +26,12 @@ func TestStatsUniquePressesAndTagValidation(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	st := NewStats(nil, log, time.Now)
 
-	// Spoofed/invalid tags must be ignored.
+	// Spoofed/invalid tags AND unsent valid-format tags must be ignored.
 	st.Pressed("evil:tag", 1)
 	st.Pressed("x.unknown", 1)
+	st.Pressed("b.forged999", 1)
 	if len(st.All()) != 0 {
-		t.Fatalf("invalid tags should be ignored, got %+v", st.All())
+		t.Fatalf("invalid or unsent tags should be ignored, got %+v", st.All())
 	}
 
 	st.Sent("b.camp1")

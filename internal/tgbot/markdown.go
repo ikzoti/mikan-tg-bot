@@ -28,6 +28,7 @@ import (
 func markdownHTML(src string, text func(string) string) string {
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", "\n"), "\r", "\n"), "\n")
 	var out strings.Builder
+	out.Grow(len(src) + 32)
 	for i := 0; i < len(lines); {
 		if i > 0 {
 			out.WriteByte('\n')
@@ -144,6 +145,7 @@ var delims = []delim{
 // inline converts the marks of s; open are the marks around it.
 func inline(s string, text func(string) string, open mark) string {
 	var out, plain strings.Builder
+	out.Grow(len(s) + 16)
 	flush := func() {
 		if plain.Len() > 0 {
 			out.WriteString(text(plain.String()))

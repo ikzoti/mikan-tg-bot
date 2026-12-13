@@ -130,6 +130,29 @@ func (g *Guard) RecordNonPrivate() {
 	g.droppedNonPrivate.Add(1)
 }
 
+// IsRateLimited reports whether tgID currently has no interaction tokens available,
+// without mutating state or consuming tokens.
+func (g *Guard) IsRateLimited(tgID int64) bool {
+	if tgID <= 0 {
+		return true
+	}
+	now := g.now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.cfg.Enabled {
+		return false
+	}
+	b, ok := g.users[tgID]
+	if !ok {
+		return false
+	}
+	tokens := b.tokens
+	if dt := now.Sub(b.last).Seconds(); dt > 0 {
+		tokens = min(float64(g.cfg.MsgBurst), tokens+dt*g.cfg.MsgRate)
+	}
+	return tokens < 1
+}
+
 // AllowInteraction checks whether tgID may process another message or callback.
 func (g *Guard) AllowInteraction(tgID int64) bool {
 	if tgID <= 0 {
@@ -144,6 +167,10 @@ func (g *Guard) AllowInteraction(tgID int64) bool {
 	g.maybeGC(now)
 	b, ok := g.users[tgID]
 	if !ok {
+		if len(g.users) >= maxGuardEntries {
+			// Hard memory bound under random-ID flood: evict one idle/full bucket in O(1) expected steps.
+			g.evictOneUser(now)
+		}
 		b = &bucket{tokens: float64(g.cfg.MsgBurst), last: now}
 		g.users[tgID] = b
 	} else {
@@ -186,11 +213,18 @@ func (g *Guard) AllowLinkAttempt(tgID int64) bool {
 		g.linkThrottled.Add(1)
 		return false
 	}
+	if _, exists := g.links[tgID]; !exists && len(g.links) >= maxGuardEntries {
+		g.evictOneLink(cutoff)
+	}
 	g.links[tgID] = append(kept, now)
 	return true
 }
 
-const freshCooldown = 2 * time.Second
+const (
+	freshCooldown   = 2 * time.Second
+	maxGuardEntries = 10000
+	gcMinInterval   = 30 * time.Second
+)
 
 // AllowFreshButton throttles repeated clicks on broadcast/automation buttons that spawn a new menu.
 func (g *Guard) AllowFreshButton(tgID int64) bool {
@@ -208,6 +242,9 @@ func (g *Guard) AllowFreshButton(tgID int64) bool {
 		g.freshThrottled.Add(1)
 		return false
 	}
+	if _, exists := g.fresh[tgID]; !exists && len(g.fresh) >= maxGuardEntries {
+		g.evictOneFresh(now)
+	}
 	g.fresh[tgID] = now
 	return true
 }
@@ -223,7 +260,11 @@ func (g *Guard) Snapshot() Metrics {
 }
 
 func (g *Guard) maybeGC(now time.Time) {
-	if len(g.users) < 4000 && len(g.links) < 4000 && len(g.fresh) < 4000 && now.Sub(g.lastGC) < 10*time.Minute {
+	elapsed := now.Sub(g.lastGC)
+	if elapsed < gcMinInterval {
+		return
+	}
+	if len(g.users) < 4000 && len(g.links) < 4000 && len(g.fresh) < 4000 && elapsed < 10*time.Minute {
 		return
 	}
 	g.lastGC = now
@@ -244,5 +285,74 @@ func (g *Guard) maybeGC(now time.Time) {
 		if t.Before(freshCutoff) {
 			delete(g.fresh, id)
 		}
+	}
+}
+
+func (g *Guard) evictOneUser(now time.Time) {
+	idleCutoff := now.Add(-time.Minute)
+	var victim int64
+	found := false
+	checked := 0
+	for id, b := range g.users {
+		if b.last.Before(idleCutoff) {
+			delete(g.users, id)
+			return
+		}
+		if !found || b.last.Before(g.users[victim].last) {
+			victim, found = id, true
+		}
+		checked++
+		if checked >= 32 {
+			break
+		}
+	}
+	if found {
+		delete(g.users, victim)
+	}
+}
+
+func (g *Guard) evictOneLink(cutoff time.Time) {
+	var victim int64
+	var oldest time.Time
+	checked := 0
+	for id, hist := range g.links {
+		if len(hist) == 0 || hist[len(hist)-1].Before(cutoff) {
+			delete(g.links, id)
+			return
+		}
+		last := hist[len(hist)-1]
+		if oldest.IsZero() || last.Before(oldest) {
+			victim, oldest = id, last
+		}
+		checked++
+		if checked >= 32 {
+			break
+		}
+	}
+	if victim != 0 {
+		delete(g.links, victim)
+	}
+}
+
+func (g *Guard) evictOneFresh(now time.Time) {
+	cutoff := now.Add(-freshCooldown)
+	var victim int64
+	var oldest time.Time
+	checked := 0
+	for id, t := range g.fresh {
+		if t.Before(cutoff) {
+			delete(g.fresh, id)
+			return
+		}
+		if oldest.IsZero() || t.Before(oldest) {
+			victim, oldest = id, t
+		}
+		checked++
+		if checked >= 32 {
+			break
+		}
+	}
+	if victim != 0 {
+		delete(g.fresh, victim)
 	}
 }

@@ -54,3 +54,31 @@ test("SDK errors never expose credentials or private panel URLs", async () => {
     (err) => err.status === 403 && err.message === "SDK HTTP 403" && !err.message.includes("mk_secret"),
   );
 });
+
+test("SDK coalesces repeated user reads within TTL and invalidates on mutation", async () => {
+  let hits = 0;
+  const api = panel("https://panel.example/api/v1", "mk_test", async () => {
+    hits++;
+    return Response.json({
+      id: 7,
+      name: "Alice",
+      state: "active",
+      sub_url: `https://sub.example/${hits}`,
+      traffic_extra: 1024,
+      bound_devices: 2,
+    });
+  });
+
+  const u1 = await api.rpc("User", [7]);
+  const extra = await api.rpc("GrantsLeft", [7]);
+  const devs = await api.rpc("DeviceCount", [7]);
+  assert.equal(u1.SDKLink, "https://sub.example/1");
+  assert.equal(extra, 1024);
+  assert.equal(devs, 2);
+  assert.equal(hits, 1, "expected 3 sequential reads for user 7 to share 1 panel HTTP call");
+
+  await api.rpc("Invalidate", [7]);
+  const u2 = await api.rpc("User", [7]);
+  assert.equal(u2.SDKLink, "https://sub.example/2");
+  assert.equal(hits, 2, "expected fresh panel fetch immediately after Invalidate");
+});

@@ -124,6 +124,9 @@ func (c *Chats) Seen(tg int64, name string, start bool) bool {
 }
 
 func (c *Chats) Blocked(tg int64) {
+	if tg <= 0 {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ch := c.chat(tg, true)
@@ -175,7 +178,11 @@ func (c *Chats) Each(f func(tg int64, ch Chat)) {
 		ch Chat
 	}
 	c.mu.Lock()
-	all := make([]item, 0, 1024)
+	total := 0
+	for i := range c.shards {
+		total += len(c.shards[i].chats)
+	}
+	all := make([]item, 0, total)
 	for i := range c.shards {
 		for tg, ch := range c.shards[i].chats {
 			all = append(all, item{tg, ch.copy()})
@@ -220,6 +227,9 @@ func (c *Chats) Sent(tg int64, rule string) int64 {
 }
 
 func (c *Chats) MarkSent(tg int64, rule string, v int64) {
+	if tg <= 0 {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ch := c.chat(tg, true)
@@ -265,6 +275,9 @@ func (c *Chats) Forget(keep func(rule string) bool, maxTermAge time.Duration) {
 }
 
 func (c *Chats) AddDue(tg int64, d Due) {
+	if tg <= 0 {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ch := c.chat(tg, true)

@@ -240,3 +240,75 @@ func TestBroadcastTariffFilterAndInstantCancel(t *testing.T) {
 		t.Fatalf("instant cancel failed: sent %d of 20 messages", got)
 	}
 }
+
+func TestBotIgnoresOtherBotsAndDoesNotAnswerRateLimitedCallbacks(t *testing.T) {
+	var answers atomic.Int64
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bottok/answerCallbackQuery" {
+			answers.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer tgSrv.Close()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient(tgSrv.URL, "tok", nil)
+	out := tgate.NewOutbox(client, tgate.DefaultLimits, time.Now, func(int64) {}, func(error) {})
+	be := &stubBackend{}
+	g := guard.New(guard.Config{Enabled: true, MsgRate: 1, MsgBurst: 1, TransferCooldownHours: 1}, time.Now)
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: be, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now, Guard: g})
+
+	// 1. Messages & callbacks from other bots must be ignored completely.
+	bot.Update(context.Background(), tgate.Update{
+		Message: &tgate.Message{
+			MessageID: 1,
+			Chat:      tgate.Chat{ID: 500, Type: "private"},
+			From:      &tgate.User{ID: 500, IsBot: true, FirstName: "OtherBot"},
+			Text:      "/start probe123",
+		},
+	})
+	if be.linkCalls.Load() != 0 {
+		t.Fatal("bot sender should not reach UserOfCode")
+	}
+
+	// 2. Exhaust rate limit for user 777, then verify AnswerAll and Update skip answerCallbackQuery.
+	if !g.AllowInteraction(777) {
+		t.Fatal("first token should succeed")
+	}
+	ups := []tgate.Update{
+		{CallbackQuery: &tgate.CallbackQuery{ID: "cb-bot", From: tgate.User{ID: 888, IsBot: true}, Message: &tgate.Message{Chat: tgate.Chat{ID: 888, Type: "private"}}, Data: "m"}},
+		{CallbackQuery: &tgate.CallbackQuery{ID: "cb-limited", From: tgate.User{ID: 777}, Message: &tgate.Message{Chat: tgate.Chat{ID: 777, Type: "private"}}, Data: "m"}},
+	}
+	bot.AnswerAll(context.Background(), ups)
+	for _, up := range ups {
+		bot.Update(context.Background(), up)
+	}
+	wg.Wait()
+	if got := answers.Load(); got != 0 {
+		t.Fatalf("expected 0 answerCallbackQuery calls for bot/rate-limited users, got %d", got)
+	}
+
+	// 3. TransferCooldownHours == 1 must actually enforce the cooldown (was bypassed by > 1 bug).
+	now := time.Now()
+	w := wordsFor("ru")
+	u := db.User{ID: 42, Name: "Sub"}
+	_ = bot.askOwner(context.Background(), w, 900, "Alice", u, 901)
+	if !bot.isTransferBlocked(context.Background(), 42, 900, now.Add(30*time.Minute)) {
+		t.Fatal("TransferCooldownHours=1 did not enforce transfer block")
+	}
+}
+
+func TestEmojifyFastPathAndMultiByteReplacement(t *testing.T) {
+	m := map[string]string{"⚡": "12345", "🚀": "67890"}
+	plain := "Привет, обычное сообщение без эмодзи!"
+	if got := Emojify(plain, m); got != plain {
+		t.Fatalf("plain text changed: %q", got)
+	}
+	in := "Старт ⚡ и <code>⚡</code> и 🚀"
+	want := `Старт <tg-emoji emoji-id="12345">⚡</tg-emoji> и <code>⚡</code> и <tg-emoji emoji-id="67890">🚀</tg-emoji>`
+	if got := Emojify(in, m); got != want {
+		t.Fatalf("Emojify = %q, want %q", got, want)
+	}
+}

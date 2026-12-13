@@ -35,9 +35,10 @@ type Deps struct {
 type Bot struct {
 	d Deps
 
-	mu        sync.Mutex
-	transfers map[int64]transfer
-	refused   map[string]time.Time
+	mu            sync.Mutex
+	transfers     map[int64]transfer
+	refused       map[string]time.Time
+	lastRefusedGC time.Time
 
 	x *ext
 }
@@ -83,12 +84,14 @@ func (b *Bot) Update(ctx context.Context, up tgate.Update) {
 	switch {
 	case up.CallbackQuery != nil && up.CallbackQuery.Message != nil:
 		q := up.CallbackQuery
+		if q.From.IsBot {
+			return
+		}
 		if !isPrivateChat(q.Message.Chat) {
 			b.d.Guard.RecordNonPrivate()
 			return
 		}
 		if !b.d.Guard.AllowInteraction(q.Message.Chat.ID) {
-			b.answer(ctx, q.ID)
 			return
 		}
 		b.seen(up)
@@ -103,6 +106,9 @@ func (b *Bot) Update(ctx context.Context, up tgate.Update) {
 		}
 	case up.Message != nil && up.Message.From != nil:
 		m := up.Message
+		if m.From.IsBot {
+			return
+		}
 		if !isPrivateChat(m.Chat) {
 			b.d.Guard.RecordNonPrivate()
 			return
@@ -279,6 +285,7 @@ const (
 	transferTTL    = time.Hour
 	transferRefuse = 24 * time.Hour
 	maxTransfers   = 2000
+	maxRefused     = 5000
 	refuseKVPrefix = "guard.refuse."
 )
 
@@ -312,14 +319,22 @@ func (b *Bot) setTransferBlock(ctx context.Context, userID, chat int64, ttl time
 	rk := refusedKey(userID, chat)
 	until := now.Add(ttl)
 	b.mu.Lock()
-	b.refused[rk] = until
-	if len(b.refused) > 2000 {
+	if len(b.refused) > 2000 && now.Sub(b.lastRefusedGC) >= time.Minute {
+		b.lastRefusedGC = now
 		for k, u := range b.refused {
 			if now.After(u) {
 				delete(b.refused, k)
 			}
 		}
 	}
+	if _, exists := b.refused[rk]; !exists && len(b.refused) >= maxRefused {
+		// Evict a single entry when capped to prevent unbounded RAM growth.
+		for k := range b.refused {
+			delete(b.refused, k)
+			break
+		}
+	}
+	b.refused[rk] = until
 	b.mu.Unlock()
 	if b.d.KV != nil && ttl > 0 {
 		_, _ = b.d.KV.Put(ctx, refuseKVPrefix+rk, []byte(strconv.FormatInt(until.Unix(), 10)), 0, ttl)
@@ -359,9 +374,9 @@ func (b *Bot) askOwner(ctx context.Context, w *words, chat int64, name string, u
 	b.transfers[u.ID] = transfer{to: chat, until: now.Add(transferTTL)}
 	b.mu.Unlock()
 
-	// Set an ignored-request cooldown so an abuser cannot nag the owner every hour forever.
+	// Set an ignored-request cooldown so an abuser cannot nag the owner repeatedly.
 	cdHours := b.d.Guard.Config().TransferCooldownHours
-	if cdHours > 1 {
+	if cdHours > 0 {
 		b.setTransferBlock(ctx, u.ID, chat, time.Duration(cdHours)*time.Hour, now)
 	}
 
@@ -393,6 +408,10 @@ func (b *Bot) onTransfer(ctx context.Context, q *tgate.CallbackQuery) {
 		b.d.Outbox.Press(chat, "edit:"+strconv.FormatInt(chat, 10)+":"+strconv.FormatInt(msg, 10), func(ctx context.Context, c *tgate.Client) error {
 			return c.Edit(ctx, chat, msg, html.EscapeString(text), nil)
 		})
+	}
+	if userID <= 0 || to <= 0 {
+		say(w.transferStale)
+		return
 	}
 	tell := func(to int64, text string) {
 		b.d.Outbox.Notice(to, func(ctx context.Context, c *tgate.Client) error {

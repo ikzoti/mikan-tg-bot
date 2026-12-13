@@ -17,9 +17,32 @@ import (
 )
 
 type compiledEmoji struct {
-	src  *plus.Settings
-	keys []string
-	ids  map[string]string
+	src     *plus.Settings
+	byFirst [256][]string
+	ids     map[string]string
+	any     bool
+}
+
+func buildCompiledEmoji(src *plus.Settings, m map[string]string) *compiledEmoji {
+	ce := &compiledEmoji{src: src, ids: make(map[string]string, len(m))}
+	keys := make([]string, 0, len(m))
+	for raw, id := range m {
+		k := strings.TrimSuffix(raw, "\uFE0F")
+		if k == "" || id == "" {
+			continue
+		}
+		if _, dup := ce.ids[k]; !dup {
+			keys = append(keys, k)
+		}
+		ce.ids[k] = id
+	}
+	slices.SortFunc(keys, func(a, b string) int { return len(b) - len(a) })
+	for _, k := range keys {
+		b0 := k[0]
+		ce.byFirst[b0] = append(ce.byFirst[b0], k)
+		ce.any = true
+	}
+	return ce
 }
 
 type ext struct {
@@ -124,20 +147,7 @@ func (x *ext) compiledEmoji(set *plus.Settings) *compiledEmoji {
 	if x.emoji != nil && x.emoji.src == set {
 		return x.emoji
 	}
-	ids := make(map[string]string, len(set.Look.Emoji))
-	keys := make([]string, 0, len(set.Look.Emoji))
-	for raw, id := range set.Look.Emoji {
-		k := strings.TrimSuffix(raw, "\uFE0F")
-		if k == "" || id == "" {
-			continue
-		}
-		if _, dup := ids[k]; !dup {
-			keys = append(keys, k)
-		}
-		ids[k] = id
-	}
-	slices.SortFunc(keys, func(a, b string) int { return len(b) - len(a) })
-	ce := &compiledEmoji{src: set, keys: keys, ids: ids}
+	ce := buildCompiledEmoji(set, set.Look.Emoji)
 	x.emoji = ce
 	return ce
 }
@@ -152,7 +162,7 @@ func (b *Bot) dress(method string, body []byte) ([]byte, bool) {
 		return nil, false
 	}
 	set := b.x.set.Get()
-	if !set.Look.On {
+	if !set.Look.On || (len(set.Look.Icons) == 0 && len(set.Look.Emoji) == 0) {
 		return nil, false
 	}
 	var in map[string]any
@@ -320,28 +330,28 @@ func Emojify(s string, m map[string]string) string {
 	if len(m) == 0 || s == "" {
 		return s
 	}
-	ids := make(map[string]string, len(m))
-	keys := make([]string, 0, len(m))
-	for raw, id := range m {
-		k := strings.TrimSuffix(raw, "\uFE0F")
-		if k == "" || id == "" {
-			continue
-		}
-		if _, dup := ids[k]; !dup {
-			keys = append(keys, k)
-		}
-		ids[k] = id
-	}
-	slices.SortFunc(keys, func(a, b string) int { return len(b) - len(a) })
-	return emojifyCompiled(s, &compiledEmoji{keys: keys, ids: ids})
+	return emojifyCompiled(s, buildCompiledEmoji(nil, m))
 }
 
 func emojifyCompiled(s string, ce *compiledEmoji) string {
-	if ce == nil || len(ce.keys) == 0 || s == "" {
+	if ce == nil || !ce.any || s == "" {
+		return s
+	}
+	// Fast scan: if no byte in s can start any configured emoji, return s with zero allocations.
+	possible := false
+	for i := 0; i < len(s); i++ {
+		if len(ce.byFirst[s[i]]) > 0 {
+			possible = true
+			break
+		}
+	}
+	if !possible {
 		return s
 	}
 	var out strings.Builder
+	out.Grow(len(s) + 64)
 	skip := 0
+	replaced := false
 	for i := 0; i < len(s); {
 		if s[i] == '<' {
 			j := strings.IndexByte(s[i:], '>')
@@ -366,26 +376,36 @@ func emojifyCompiled(s string, ce *compiledEmoji) string {
 			continue
 		}
 		if skip == 0 {
-			matched := false
-			for _, k := range ce.keys {
-				if strings.HasPrefix(s[i:], k) {
-					content := k
-					if strings.HasPrefix(s[i+len(k):], "\uFE0F") {
-						content += "\uFE0F"
+			if cand := ce.byFirst[s[i]]; len(cand) > 0 {
+				matched := false
+				for _, k := range cand {
+					if strings.HasPrefix(s[i:], k) {
+						content := k
+						if strings.HasPrefix(s[i+len(k):], "\uFE0F") {
+							content += "\uFE0F"
+						}
+						out.WriteString(`<tg-emoji emoji-id="`)
+						out.WriteString(html.EscapeString(ce.ids[k]))
+						out.WriteString(`">`)
+						out.WriteString(content)
+						out.WriteString(`</tg-emoji>`)
+						i += len(content)
+						matched = true
+						replaced = true
+						break
 					}
-					out.WriteString(`<tg-emoji emoji-id="` + html.EscapeString(ce.ids[k]) + `">` + content + `</tg-emoji>`)
-					i += len(content)
-					matched = true
-					break
 				}
-			}
-			if matched {
-				continue
+				if matched {
+					continue
+				}
 			}
 		}
 		_, n := utf8.DecodeRuneInString(s[i:])
 		out.WriteString(s[i : i+n])
 		i += n
+	}
+	if !replaced {
+		return s
 	}
 	return out.String()
 }

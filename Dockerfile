@@ -28,6 +28,8 @@ COPY --from=sdk /app/node_modules ./node_modules
 COPY package.json ./
 COPY --from=sdk /app/service/main.js /app/service/panel.js ./service/
 COPY --from=build /out/mikan-tg-bot ./mikan-tg-bot
-ENV NODE_OPTIONS=--max-old-space-size=64
+ENV GOMEMLIMIT=96MiB \
+    GOGC=50 \
+    NODE_OPTIONS="--max-old-space-size=48 --no-warnings"
 USER 65532:65532
 CMD ["service/main.js"]

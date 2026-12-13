@@ -54,3 +54,48 @@ func TestUpdatePoolPreservesPerChatOrderAndParallelizesAcrossChats(t *testing.T)
 		t.Fatalf("unexpected order: %v", order)
 	}
 }
+
+func TestUpdatePoolRecoversPanicAndDropsOverflowWithoutBlocking(t *testing.T) {
+	ranAfterPanic := make(chan struct{})
+	pool := newUpdatePool(func(_ context.Context, up tgate.Update) {
+		if up.UpdateID == 10 {
+			panic("simulated handler crash")
+		}
+		if up.UpdateID == 11 {
+			close(ranAfterPanic)
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool.Start(ctx)
+
+	pool.Submit(ctx, tgate.Update{UpdateID: 10, Message: &tgate.Message{Chat: tgate.Chat{ID: 7, Type: "private"}}})
+	pool.Submit(ctx, tgate.Update{UpdateID: 11, Message: &tgate.Message{Chat: tgate.Chat{ID: 7, Type: "private"}}})
+
+	select {
+	case <-ranAfterPanic:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not continue after panic recovery")
+	}
+	pool.Stop()
+
+	// Overflow test: a blocked shard must not block Submit().
+	block := make(chan struct{})
+	pool2 := newUpdatePool(func(_ context.Context, up tgate.Update) {
+		if up.Message.Chat.ID == 1 {
+			<-block
+		}
+	})
+	pool2.Start(ctx)
+	dropped := 0
+	for i := range workerQueueCap + 20 {
+		if !pool2.Submit(ctx, tgate.Update{UpdateID: int64(i + 1), Message: &tgate.Message{Chat: tgate.Chat{ID: 1, Type: "private"}}}) {
+			dropped++
+		}
+	}
+	if dropped == 0 {
+		t.Fatal("expected excess updates on saturated shard to be dropped non-blockingly")
+	}
+	close(block)
+	pool2.Stop()
+}

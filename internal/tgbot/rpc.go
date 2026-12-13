@@ -191,7 +191,10 @@ func (r *Remote) call(ctx context.Context, method string, args []any, outs ...an
 	if err != nil {
 		return fmt.Errorf("panel: %s: %w", method, err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+	}()
 	var ans struct {
 		Results []json.RawMessage `json:"results"`
 		Error   *rpcError         `json:"error"`
