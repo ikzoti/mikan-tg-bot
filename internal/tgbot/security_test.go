@@ -519,3 +519,114 @@ func TestReplaceMenuFallsBackToTextOnTelegramMediaError(t *testing.T) {
 		t.Fatalf("ClearMediaError did not clear error: %q", med)
 	}
 }
+
+func TestSingleVsMultiSubscriptionScreensAndButtons(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient("http://localhost", "tok", nil)
+	out := tgate.NewOutbox(client, tgate.DefaultLimits, time.Now, func(int64) {}, func(error) {})
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: &stubBackend{}, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	set := plus.NewStore(nil, log)
+	bot.Plus(set, log)
+
+	// 1. Validate menu with TextMany, MediaMany, and Action.Subs filters.
+	m := plus.Menu{
+		On:   true,
+		Main: "main",
+		Screens: []plus.Screen{
+			{
+				ID:        "main",
+				Name:      "Главное",
+				Text:      "Одна подписка: {name} ({subs_count})",
+				TextMany:  "Несколько подписок ({subs_count}): {name}",
+				Media:     &plus.Media{Kind: "photo", Source: "https://cdn.example/one.jpg"},
+				MediaMany: &plus.Media{Kind: "photo", Source: "https://cdn.example/many.jpg"},
+				Rows: [][]plus.Action{
+					{
+						{Label: "Моя подписка", Do: "sub", Subs: "one"},
+						{Label: "Мои подписки", Do: "sub", Subs: "many"},
+					},
+					{{Label: "Поддержка", Do: "url", URL: "https://t.me/help"}},
+				},
+			},
+		},
+	}
+	m.Normalize()
+	if err := m.Valid(); err != nil {
+		t.Fatalf("menu should be valid: %v", err)
+	}
+	badMenu := m
+	badMenu.Screens = []plus.Screen{{ID: "main", Rows: [][]plus.Action{{{Label: "X", Do: "sub", Subs: "invalid"}}}}}
+	if err := badMenu.Valid(); err == nil {
+		t.Fatal("expected invalid Action.Subs to fail validation")
+	}
+
+	// 2. drawTree splits text, media, {subs_count}, and buttons for 1 sub vs 2+ subs.
+	cfg := Config{Lang: "ru"}
+	w := wordsFor("ru")
+	u1 := db.User{ID: 1, Name: "admin", Status: "active"}
+	u2 := db.User{ID: 2, Name: "тестик", Status: "active"}
+
+	pageOne, ok := bot.drawTree(context.Background(), cfg, w, 100, &m, m.Screens[0], "", "", subsOf{list: []db.User{u1}, u: u1, ok: true})
+	if !ok {
+		t.Fatal("drawTree(one) returned false")
+	}
+	if !strings.Contains(pageOne.text, "Одна подписка: admin (1)") {
+		t.Fatalf("unexpected text for 1 sub: %q", pageOne.text)
+	}
+	if pageOne.media == nil || pageOne.media.Source != "https://cdn.example/one.jpg" {
+		t.Fatalf("unexpected media for 1 sub: %+v", pageOne.media)
+	}
+	if pageOne.kb == nil || len(pageOne.kb.InlineKeyboard) != 2 || len(pageOne.kb.InlineKeyboard[0]) != 1 || pageOne.kb.InlineKeyboard[0][0].Text != "Моя подписка" {
+		t.Fatalf("unexpected buttons for 1 sub: %+v", pageOne.kb)
+	}
+
+	pageMany, ok := bot.drawTree(context.Background(), cfg, w, 100, &m, m.Screens[0], "", "", subsOf{list: []db.User{u1, u2}, u: u1, ok: true})
+	if !ok {
+		t.Fatal("drawTree(many) returned false")
+	}
+	if !strings.Contains(pageMany.text, "Несколько подписок (2): admin") {
+		t.Fatalf("unexpected text for 2+ subs: %q", pageMany.text)
+	}
+	if pageMany.media == nil || pageMany.media.Source != "https://cdn.example/many.jpg" {
+		t.Fatalf("unexpected media for 2+ subs: %+v", pageMany.media)
+	}
+	if pageMany.kb == nil || len(pageMany.kb.InlineKeyboard) != 3 || len(pageMany.kb.InlineKeyboard[0]) != 1 || pageMany.kb.InlineKeyboard[0][0].Text != "Мои подписки" || pageMany.kb.InlineKeyboard[2][0].CallbackData != "w" {
+		t.Fatalf("unexpected buttons for 2+ subs (subs_in_sub=false): %+v", pageMany.kb)
+	}
+
+	// 3. System screen "sub" splits sub.screen / sub.screen_many and screen_media["sub"] / ["sub_many"],
+	// and subs_in_sub=true hides the automatic "w" row on Main menu.
+	sCfg := plus.Default()
+	sCfg.SubsInSub = true
+	sCfg.Texts["sub.screen"] = "Один: {name}"
+	sCfg.Texts["sub.screen_many"] = "Много ({subs_count}): {name}"
+	sCfg.ScreenMedia["sub"] = plus.Media{Kind: "photo", Source: "https://cdn.example/sub1.jpg"}
+	sCfg.ScreenMedia["sub_many"] = plus.Media{Kind: "photo", Source: "https://cdn.example/sub2.jpg"}
+	if err := sCfg.Valid(); err != nil {
+		t.Fatalf("settings valid failed: %v", err)
+	}
+	if err := CheckTexts(&sCfg); err != nil {
+		t.Fatalf("CheckTexts failed: %v", err)
+	}
+	set.Use(sCfg)
+
+	pageManyMerged, _ := bot.drawTree(context.Background(), cfg, w, 100, &m, m.Screens[0], "", "", subsOf{list: []db.User{u1, u2}, u: u1, ok: true})
+	if pageManyMerged.kb == nil || len(pageManyMerged.kb.InlineKeyboard) != 2 || pageManyMerged.kb.InlineKeyboard[0][0].Text != "Мои подписки" {
+		t.Fatalf("unexpected buttons for 2+ subs (subs_in_sub=true): %+v", pageManyMerged.kb)
+	}
+
+	varsOne := map[string]string{"name": "admin", "subs_count": "1"}
+	txt1, ok := bot.subScreenText(context.Background(), w, 1, varsOne, "", false)
+	if !ok || txt1 != "Один: admin" {
+		t.Fatalf("subScreenText(one) = %q (%v)", txt1, ok)
+	}
+	varsMany := map[string]string{"name": "admin", "subs_count": "3"}
+	txt2, ok := bot.subScreenText(context.Background(), w, 1, varsMany, "", true)
+	if !ok || txt2 != "Много (3): admin" {
+		t.Fatalf("subScreenText(many) = %q (%v)", txt2, ok)
+	}
+	if med := bot.screenMedia("sub_many"); med == nil || med.Source != "https://cdn.example/sub2.jpg" {
+		t.Fatalf("screenMedia(sub_many) = %+v", med)
+	}
+}

@@ -94,18 +94,32 @@ func (b *Bot) treeFor(ctx context.Context, cfg Config, w *words, chat int64, cmd
 
 func (b *Bot) drawTree(ctx context.Context, cfg Config, w *words, chat int64, m *plus.Menu, sc plus.Screen, from, notice string, s subsOf) (menuPage, bool) {
 	vars := b.chatVars(ctx, w, chat, s)
+	many := s.ok && s.count() > 1
 	text := sc.Text
+	if many && sc.TextMany != "" {
+		text = sc.TextMany
+	}
+	media := sc.Media
+	if many && sc.MediaMany != nil {
+		media = sc.MediaMany
+	}
 	switch {
-	case text == "" && sc.Media == nil && sc.ID == m.Main && s.ok:
+	case text == "" && media == nil && sc.ID == m.Main && s.ok:
 		text = pick(cfg.Texts.Main, w.main)
-	case text == "" && sc.Media == nil && sc.ID == m.Welcome:
+	case text == "" && media == nil && sc.ID == m.Welcome:
 		text = pick(cfg.Texts.Welcome, w.welcome)
-	case text == "" && sc.Media == nil:
+	case text == "" && media == nil:
 		text = "{brand}"
 	}
 	out := render(text, vars)
 	if notice != "" {
 		out = html.EscapeString(notice) + "\n\n" + out
+	}
+	if media != nil {
+		plain := html.UnescapeString(htmlTagRe.ReplaceAllString(out, ""))
+		if utf8.RuneCountInString(plain) > plus.MaxPhotoText {
+			media = nil
+		}
 	}
 	s.link = vars["link"]
 	if needsTariff(sc.Rows) && s.ok {
@@ -124,9 +138,9 @@ func (b *Bot) drawTree(ctx context.Context, cfg Config, w *words, chat int64, m 
 		rows = append(rows, []tgate.Button{{Text: w.back, CallbackData: back}})
 	}
 	if len(rows) == 0 {
-		return menuPage{text: out, media: sc.Media}, true
+		return menuPage{text: out, media: media}, true
 	}
-	return menuPage{text: out, media: sc.Media, kb: &tgate.Keyboard{InlineKeyboard: rows}}, true
+	return menuPage{text: out, media: media, kb: &tgate.Keyboard{InlineKeyboard: rows}}, true
 }
 
 func hasDoing(rows [][]plus.Action, do string) bool {
@@ -151,6 +165,11 @@ func (b *Bot) chatVars(ctx context.Context, w *words, chat int64, s subsOf) map[
 	}
 	vars["tg_id"] = strconv.FormatInt(chat, 10)
 	vars["first_name"] = b.firstName(chat)
+	if s.ok {
+		vars["subs_count"] = strconv.Itoa(s.count())
+	} else {
+		vars["subs_count"] = ""
+	}
 	return vars
 }
 
@@ -183,6 +202,16 @@ func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64
 	btn := tgate.Button{Text: a.Label, Icon: a.Icon, Style: a.Style}
 	if a.Status != "" && a.Status != s.status(b.d.Now()) || len(a.Tariffs) > 0 && !slices.Contains(a.Tariffs, s.tariff) {
 		return btn, false
+	}
+	switch a.Subs {
+	case "one":
+		if !s.ok || s.count() != 1 {
+			return btn, false
+		}
+	case "many":
+		if !s.ok || s.count() < 2 {
+			return btn, false
+		}
 	}
 	code := ""
 	switch a.Do {

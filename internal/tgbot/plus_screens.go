@@ -31,6 +31,7 @@ type screenTpl struct {
 
 const (
 	tplSub         = "sub.screen"
+	tplSubMany     = "sub.screen_many"
 	tplSubs        = "subs.screen"
 	tplSubItem     = "subs.item"
 	tplShopList    = "shop.list"
@@ -47,8 +48,11 @@ const (
 const lineHint = "Пусто — как в mikan. Строка, где переменная оказалась пустой, не показывается; если строка списка в несколько строк, пункты списка разделяются пустой строкой. Разметка как в текстах панели: **жирный**, _курсив_, `код`."
 
 var screenTemplates = []screenTpl{
-	{tplSub, "«Подписка» — экран подписки", "{name} {state} {term} {until} {days} {traffic} {used} {limit} {left} {pools} {reset} {devices} {link} {brand}", "",
+	{tplSub, "«Подписка» — экран подписки", "{name} {state} {term} {until} {days} {traffic} {used} {limit} {left} {pools} {reset} {devices} {link} {brand} {subs_count}", "",
 		"**Подписка «{name}»**\n{state}\n\n📅 {term}\n📦 {traffic}\n📦 {pools}\n🔄 Обновится: {reset}\n📱 Устройства: {devices}"},
+	{tplSubMany, "«Подписка» (2+ подписок)", "{name} {state} {term} {until} {days} {traffic} {used} {limit} {left} {pools} {reset} {devices} {link} {brand} {subs_count}",
+		"Показывается, когда у пользователя 2 и более подписок (пусто — используется основной текст экрана «Подписка»).",
+		"**Мои подписки ({subs_count}) · «{name}»**\n{state}\n\n📅 {term}\n📦 {traffic}\n📦 {pools}\n🔄 Обновится: {reset}\n📱 Устройства: {devices}"},
 	{tplSubs, "«Мои подписки» — переключение подписок", "{title} {count} {current} {list} {brand} {first_name}",
 		"{title} — заголовок («Какую подписку показать?»), {count} — количество подписок, {current} — название текущей, {list} — список подписок по шаблону строки ниже.",
 		"**{title}**\n\n{list}"},
@@ -255,9 +259,16 @@ func (b *Bot) subsScreenText(ctx context.Context, w *words, chat int64, list []d
 }
 
 // subScreenText is the subscription screen by the template, with the line about a new link
-// mikan's screen has; ok false without a template.
-func (b *Bot) subScreenText(ctx context.Context, w *words, userID int64, vars map[string]string, linkLine string) (string, bool) {
-	tpl := b.tpl(tplSub)
+// mikan's screen has; ok false without a template. When many is true and sub.screen_many is set,
+// that multi-subscription template is used instead of sub.screen.
+func (b *Bot) subScreenText(ctx context.Context, w *words, userID int64, vars map[string]string, linkLine string, many bool) (string, bool) {
+	tpl := ""
+	if many {
+		tpl = b.tpl(tplSubMany)
+	}
+	if tpl == "" {
+		tpl = b.tpl(tplSub)
+	}
 	if tpl == "" {
 		return "", false
 	}

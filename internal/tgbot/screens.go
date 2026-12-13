@@ -92,6 +92,8 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		id, _, _ := strings.Cut(arg, ":")
 		return textPage(b.shopInvoice(ctx, w, chat, u.ID, arg, []tgate.Button{{Text: w.back, CallbackData: "t:" + id}}))
 	case "s":
+		many := len(list) > 1
+		vars["subs_count"] = strconv.Itoa(len(list))
 		lines := []string{"<b>" + html.EscapeString(fmt.Sprintf(w.subTitle, u.Name)) + "</b>", html.EscapeString(vars["state"]), "",
 			"📅 " + html.EscapeString(vars["term"]), "📦 " + html.EscapeString(vars["traffic"])}
 		for _, p := range b.poolLines(ctx, w, u.ID) {
@@ -105,11 +107,11 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		if linkLine != "" {
 			lines = append(lines, linkLine)
 		}
-		if text, ok := b.subScreenText(ctx, w, u.ID, vars, linkLine); ok {
+		if text, ok := b.subScreenText(ctx, w, u.ID, vars, linkLine, many); ok {
 			lines = []string{text}
 		}
 		rows := [][]tgate.Button{}
-		if b.subsInSub() && len(list) > 1 {
+		if b.subsInSub() && many {
 			rows = append(rows, subSwitchRows(list, u.ID, "su:", 2)...)
 		}
 		if offers := b.packageOffers(ctx, u.ID); len(offers) > 0 {
@@ -119,7 +121,11 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			rows = append(rows, []tgate.Button{*newLink})
 		}
 		rows = append(rows, []tgate.Button{{Text: w.removeSub, CallbackData: "rm"}})
-		return b.screenPage("sub", withNotice(strings.Join(lines, "\n")), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
+		mediaKey := "sub"
+		if many && b.screenMedia("sub_many") != nil {
+			mediaKey = "sub_many"
+		}
+		return b.screenPage(mediaKey, withNotice(strings.Join(lines, "\n")), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	case "rm":
 		return textPage(withNotice(html.EscapeString(fmt.Sprintf(w.confirmRemove, u.Name))), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{
 			{{Text: w.yesRemove, CallbackData: "rd:" + strconv.FormatInt(u.ID, 10)}, {Text: w.cancel, CallbackData: "s"}}}})
@@ -185,6 +191,9 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			}
 		}
 	case "w":
+		if b.subsInSub() {
+			return b.screen(ctx, cfg, chat, "s", notice)
+		}
 		rows := subSwitchRows(list, u.ID, "u:", 1)
 		text := html.EscapeString(w.switchTitle)
 		if t, ok := b.subsScreenText(ctx, w, chat, list, u, now); ok {

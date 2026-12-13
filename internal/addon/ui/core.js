@@ -434,6 +434,7 @@ window.K = (() => {
       return { label: "", do: hasScreens ? "screen" : "menu" };
     };
     const STATUS_LABELS = { "": "любой", none: "без подписки", active: "активная", expired: "истёкшая", disabled: "отключена" };
+    const SUBS_LABELS = { "": "", one: "1 подписка", many: "2+ подписок" };
     const draw = () => {
       box.replaceChildren();
       const view = appCtx.getView() || {};
@@ -464,6 +465,12 @@ window.K = (() => {
           }
           status.value = b.status || "";
 
+          const subsCond = el("select", { title: "Показывать по количеству подписок" });
+          for (const [val, txt] of [["", "Любое кол-во подписок"], ["one", "Только 1 подписка"], ["many", "2+ подписок"]]) {
+            subsCond.append(el("option", { value: val, text: txt }));
+          }
+          subsCond.value = b.subs || "";
+
           const swatch = el("span", { class: "swatch " + (b.style || "") });
           const style = el("select", { title: "Цвет кнопки" });
           for (const s of view.styles || ["", "primary", "success", "danger"]) style.append(el("option", { value: s, text: STYLE_NAMES[s] || s }));
@@ -474,6 +481,7 @@ window.K = (() => {
           const updateCondLabel = () => {
             const parts = [];
             if (b.status) parts.push(STATUS_LABELS[b.status] || b.status);
+            if (b.subs) parts.push(SUBS_LABELS[b.subs] || b.subs);
             if (b.tariffs && b.tariffs.length) parts.push(b.tariffs.join(", "));
             condSummary.textContent = parts.length ? "Условия: " + parts.join(" · ") : "Условия показа";
             condWrap.classList.toggle("has-cond", parts.length > 0);
@@ -483,6 +491,7 @@ window.K = (() => {
             b.label = label.value;
             b.do = what.value;
             if (status.value) b.status = status.value; else delete b.status;
+            if (subsCond.value) b.subs = subsCond.value; else delete b.subs;
             if (style.value) b.style = style.value; else delete b.style;
             swatch.className = "swatch " + (b.style || "");
             if (b.do === "screen" && to.value) b.to = to.value; else delete b.to;
@@ -503,6 +512,7 @@ window.K = (() => {
 
           condWrap.append(el("div", { class: "stack gap-top-sm" },
             status,
+            subsCond,
             tariffChips(b.tariffs || [], tariffs, (sel) => {
               if (sel.length) b.tariffs = sel; else delete b.tariffs;
               updateCondLabel();
@@ -515,6 +525,7 @@ window.K = (() => {
           to.onchange = () => sync();
           to.onfocus = () => { const cur = to.value; fillTo(); to.value = cur; };
           status.onchange = () => sync();
+          subsCond.onchange = () => sync();
           style.onchange = () => sync();
 
           const moveLeft = bi > 0 ? el("button", {
@@ -570,6 +581,7 @@ window.K = (() => {
       pools: "",
       reset: "1 фев",
       devices: "2 из 5",
+      subs_count: sim.status === "none" ? "" : (sim.subs === "many" ? "3" : "1"),
       link: "https://sub.example/demo-token",
       tg_id: "123456789",
     } : null;
@@ -597,8 +609,12 @@ window.K = (() => {
       for (const b of r) {
         if (sim && sim.status) {
           if (b.status && b.status !== sim.status) continue;
-          if (sim.status === "none" && ["sub", "devices", "connect", "copy", "qr", "renew", "traffic", "subs"].includes(b.do)) continue;
+          if (sim.status === "none" && (b.subs || ["sub", "devices", "connect", "copy", "qr", "renew", "traffic", "subs"].includes(b.do))) continue;
           if (b.tariffs && b.tariffs.length && sim.tariff && !b.tariffs.includes(sim.tariff)) continue;
+        }
+        if (sim && sim.subs) {
+          if (sim.subs === "one" && (b.subs === "many" || b.do === "subs")) continue;
+          if (sim.subs === "many" && b.subs === "one") continue;
         }
         const navScreen = Boolean(onNavigate && b.do === "screen" && b.to);
         const navSys = Boolean(!navScreen && onSystemAction && b.do && onSystemAction(b.do, true));

@@ -19,13 +19,14 @@ type EmojiItem struct {
 
 // SystemScreenMediaKeys maps each system screen key to its template text key in Settings.Texts.
 var SystemScreenMediaKeys = map[string]string{
-	"sub":     "sub.screen",
-	"subs":    "subs.screen",
-	"connect": "connect.screen",
-	"devices": "devices.screen",
-	"shop":    "shop.list",
-	"tariff":  "shop.tariff",
-	"traffic": "traffic.screen",
+	"sub":      "sub.screen",
+	"sub_many": "sub.screen_many",
+	"subs":     "subs.screen",
+	"connect":  "connect.screen",
+	"devices":  "devices.screen",
+	"shop":     "shop.list",
+	"tariff":   "shop.tariff",
+	"traffic":  "traffic.screen",
 }
 
 // Settings are saved as one JSON value in the panel KV store (key "settings").
@@ -254,8 +255,12 @@ func (s *Settings) Valid() error {
 		if !ok {
 			return &FieldError{"screen_media." + k, "неизвестный системный экран " + k}
 		}
+		txt := s.Texts[tplKey]
+		if k == "sub_many" && txt == "" {
+			txt = s.Texts["sub.screen"]
+		}
 		mm := m
-		if err := mm.valid("screen_media."+k, s.Texts[tplKey]); err != nil {
+		if err := mm.valid("screen_media."+k, txt); err != nil {
 			return err
 		}
 	}

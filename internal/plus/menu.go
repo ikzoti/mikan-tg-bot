@@ -25,18 +25,22 @@ type Menu struct {
 }
 
 // Screen is one screen of the menu tree.
+// Optional TextMany / MediaMany override Text / Media when the subscriber has 2+ subscriptions.
 type Screen struct {
-	Media *Media     `json:"media,omitempty"`
-	ID    string     `json:"id"`
-	Name  string     `json:"name"`
-	Text  string     `json:"text"`
-	Rows  [][]Action `json:"rows"`
-	Back  bool       `json:"back"`
+	Media     *Media     `json:"media,omitempty"`
+	MediaMany *Media     `json:"media_many,omitempty"`
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Text      string     `json:"text"`
+	TextMany  string     `json:"text_many,omitempty"`
+	Rows      [][]Action `json:"rows"`
+	Back      bool       `json:"back"`
 }
 
 // Action is one inline button on a menu screen, notification, or broadcast.
 type Action struct {
 	Status  string   `json:"status,omitempty"`
+	Subs    string   `json:"subs,omitempty"` // "", "one" (1 sub), "many" (2+ subs)
 	Tariffs []string `json:"tariffs,omitempty"`
 	Label   string   `json:"label"`
 	Do      string   `json:"do"`
@@ -146,7 +150,9 @@ func (m *Menu) Normalize() {
 		s.ID = strings.TrimSpace(s.ID)
 		s.Name = strings.TrimSpace(s.Name)
 		s.Text = strings.TrimSpace(s.Text)
+		s.TextMany = strings.TrimSpace(s.TextMany)
 		s.Media = s.Media.normalized()
+		s.MediaMany = s.MediaMany.normalized()
 		s.Rows = normRows(s.Rows)
 	}
 }
@@ -163,6 +169,7 @@ func normRows(rows [][]Action) [][]Action {
 			a.Icon = strings.TrimSpace(a.Icon)
 			a.Style = strings.TrimSpace(a.Style)
 			a.Status = strings.TrimSpace(a.Status)
+			a.Subs = strings.TrimSpace(a.Subs)
 			if a.Label == "" && a.Do == "" {
 				continue
 			}
@@ -206,8 +213,13 @@ func (m *Menu) Valid() error {
 			return &FieldError{f + ".name", fmt.Sprintf("название раздела — до %d символов", maxName)}
 		case utf8.RuneCountInString(s.Text) > MaxText:
 			return &FieldError{f + ".text", fmt.Sprintf("текст раздела «%s» — до %d символов", cmpOr(s.Name, s.ID), MaxText)}
+		case utf8.RuneCountInString(s.TextMany) > MaxText:
+			return &FieldError{f + ".text_many", fmt.Sprintf("текст раздела «%s» (2+ подписок) — до %d символов", cmpOr(s.Name, s.ID), MaxText)}
 		}
 		if err := s.Media.valid(f, s.Text); err != nil {
+			return err
+		}
+		if err := s.MediaMany.valid(f+".media_many", cmpOr(s.TextMany, s.Text)); err != nil {
 			return err
 		}
 		ids[s.ID] = true
@@ -257,8 +269,8 @@ func (a Action) valid(f string, screens map[string]bool, where string) error {
 		return &FieldError{f + ".to", fmt.Sprintf("%s: у кнопки «%s» не выбран раздел", where, a.Label)}
 	case a.Do == "screen" && screens != nil && !screens[a.To]:
 		return &FieldError{f + ".to", fmt.Sprintf("%s: кнопка «%s» ведёт на несуществующий раздел", where, a.Label)}
-	case !slices.Contains([]string{"", "none", "active", "expired", "disabled"}, a.Status) || len(a.Tariffs) > 20:
-		return &FieldError{f, "проверьте статус и список тарифов кнопки"}
+	case !slices.Contains([]string{"", "none", "active", "expired", "disabled"}, a.Status) || !slices.Contains([]string{"", "one", "many"}, a.Subs) || len(a.Tariffs) > 20:
+		return &FieldError{f, "проверьте условия показа кнопки"}
 	case a.Do == "url" && !ValidActionURL(a.URL):
 		return &FieldError{f + ".url", fmt.Sprintf("%s: у кнопки «%s» ссылка должна начинаться с https:// или tg://", where, a.Label)}
 	case a.Icon != "" && !emojiID.MatchString(a.Icon):

@@ -81,8 +81,9 @@ window.MenuTab = (() => {
   let settingsDraft = null;
   let selectedKind = "custom"; // "custom" | "system"
   let selectedId = "";
+  let editVariant = "one"; // "one" | "many" (active sub-count tab in editor)
   let previewHistory = []; // [{ kind, id }]
-  let sim = { status: "", tariff: "", sample: true };
+  let sim = { status: "", subs: "", tariff: "", sample: true };
   let onChange = () => {};
   let onOpenLook = () => {};
 
@@ -96,7 +97,9 @@ window.MenuTab = (() => {
         id: s.id,
         name: s.name || "",
         text: s.text || "",
+        text_many: s.text_many || "",
         media: s.media || null,
+        media_many: s.media_many || null,
         back: !!s.back,
         rows: s.rows || [],
       })),
@@ -188,17 +191,24 @@ window.MenuTab = (() => {
     const texts = (settingsDraft && settingsDraft.texts) || {};
     const mediaMap = (settingsDraft && settingsDraft.screen_media) || {};
 
+    const mergedSubs = Boolean(settingsDraft && settingsDraft.subs_in_sub);
+    if (mergedSubs && selectedKind === "system" && selectedId === "subs") {
+      selectedId = "sub";
+    }
+
     for (const sys of SYS_SCREENS) {
-      const hasText = Boolean((texts[sys.tpl] || "").trim() || (sys.itemTpl && (texts[sys.itemTpl] || "").trim()));
+      if (sys.key === "subs" && mergedSubs) continue;
+      const hasMany = sys.key === "sub" && Boolean((texts["sub.screen_many"] || "").trim() || (mediaMap.sub_many && mediaMap.sub_many.kind && mediaMap.sub_many.source));
+      const hasText = Boolean((texts[sys.tpl] || "").trim() || (sys.itemTpl && (texts[sys.itemTpl] || "").trim()) || (sys.key === "sub" && (texts["sub.screen_many"] || "").trim()));
       const med = mediaMap[sys.key];
-      const hasMedia = Boolean(med && med.kind && med.source);
+      const hasMedia = Boolean((med && med.kind && med.source) || (sys.key === "sub" && mediaMap.sub_many && mediaMap.sub_many.kind && mediaMap.sub_many.source));
       const isActive = selectedKind === "system" && selectedId === sys.key;
 
       const badges = [];
       if (hasText) badges.push(el("span", { class: "badge accent", text: "Свой текст" }));
       if (hasMedia) badges.push(el("span", { class: "badge good", text: "Медиа" }));
-      if (sys.key === "sub" && settingsDraft && settingsDraft.subs_in_sub) badges.push(el("span", { class: "badge good", text: "+ Подписки" }));
-      if (sys.key === "subs" && settingsDraft && settingsDraft.subs_in_sub) badges.push(el("span", { class: "badge", text: "В «Подписке»" }));
+      if (sys.key === "sub" && mergedSubs) badges.push(el("span", { class: "badge good", text: "+ Подписки" }));
+      if (hasMany) badges.push(el("span", { class: "badge accent", text: "1 / 2+" }));
 
       box.append(el("button", {
         type: "button",
@@ -206,6 +216,7 @@ window.MenuTab = (() => {
         onclick: () => {
           selectedKind = "system";
           selectedId = sys.key;
+          editVariant = "one";
           previewHistory = [];
           renderSidebar();
           renderEditor();
@@ -251,7 +262,8 @@ window.MenuTab = (() => {
         if (s.id === draft.main) badges.push(el("span", { class: "badge accent", text: "Главное" }));
         if (s.id === draft.expired) badges.push(el("span", { class: "badge warn", text: "Истёкшая" }));
         if (s.id === draft.welcome) badges.push(el("span", { class: "badge good", text: "Первый экран" }));
-        if (attachment(s)) badges.push(el("span", { class: "badge good", text: "Медиа" }));
+        if (attachment(s) || (s.media_many && s.media_many.kind && s.media_many.source)) badges.push(el("span", { class: "badge good", text: "Медиа" }));
+        if ((s.text_many && s.text_many.trim()) || (s.media_many && s.media_many.kind && s.media_many.source)) badges.push(el("span", { class: "badge accent", text: "1 / 2+" }));
         if (g.orphans.includes(s.id)) badges.push(el("span", { class: "badge bad", text: "Нет входа" }));
 
         const btnCount = (s.rows || []).reduce((acc, r) => acc + r.length, 0);
@@ -264,6 +276,7 @@ window.MenuTab = (() => {
           onclick: () => {
             selectedKind = "custom";
             selectedId = s.id;
+            editVariant = "one";
             previewHistory = [];
             renderSidebar();
             renderEditor();
@@ -308,9 +321,13 @@ window.MenuTab = (() => {
   function buildSystemPreview(sys) {
     const texts = (settingsDraft && settingsDraft.texts) || {};
     const mediaMap = (settingsDraft && settingsDraft.screen_media) || {};
-    const mainMeta = textMeta(sys.tpl);
+    const isSubMany = sys.key === "sub" && editVariant === "many";
+    const mainMeta = textMeta(isSubMany ? "sub.screen_many" : sys.tpl) || textMeta(sys.tpl);
+    const baseSubMeta = sys.key === "sub" ? textMeta("sub.screen") : mainMeta;
     const itemMeta = sys.itemTpl ? textMeta(sys.itemTpl) : null;
-    const rawTpl = (texts[sys.tpl] || "").trim() || (mainMeta && mainMeta.base) || "";
+    const rawTpl = isSubMany
+      ? ((texts["sub.screen_many"] || "").trim() || (texts["sub.screen"] || "").trim() || (baseSubMeta && baseSubMeta.base) || "")
+      : ((texts[sys.tpl] || "").trim() || (mainMeta && mainMeta.base) || "");
     const rawItem = itemMeta ? ((texts[sys.itemTpl] || "").trim() || itemMeta.base || "") : "";
     const brand = (view && view.brand) || "Мой VPN";
     const tariffs = (view && view.tariffs && view.tariffs.length) ? view.tariffs : ["Стандарт", "Про"];
@@ -329,6 +346,7 @@ window.MenuTab = (() => {
       pools: "",
       reset: "1 фев",
       devices: "2 из 5",
+      subs_count: isSubMany ? "3" : "1",
       link: "https://sub.example/demo-token",
     };
     let rows = [];
@@ -336,7 +354,7 @@ window.MenuTab = (() => {
 
     if (sys.key === "sub") {
       rows = [];
-      if (settingsDraft && settingsDraft.subs_in_sub) {
+      if (isSubMany && settingsDraft && settingsDraft.subs_in_sub) {
         rows.push([sysButton("subitem", "Основная ✓"), sysButton("subitem", "Запасная")]);
       }
       rows.push(
@@ -444,7 +462,9 @@ window.MenuTab = (() => {
     }
 
     const rendered = applyLineDrop(rawTpl, extraVars);
-    const med = mediaMap[sys.key];
+    const med = (isSubMany && mediaMap.sub_many && mediaMap.sub_many.kind && mediaMap.sub_many.source)
+      ? mediaMap.sub_many
+      : mediaMap[sys.key];
     return {
       text: rendered,
       extraVars,
@@ -475,13 +495,23 @@ window.MenuTab = (() => {
     if (selectedKind === "system") {
       const sys = SYS_SCREENS.find((x) => x.key === selectedId) || SYS_SCREENS[0];
       const pv = buildSystemPreview(sys);
+      let sysSimControls = null;
+      if (sys.key === "sub") {
+        const subModeSel = el("select", { title: "Симулятор количества подписок" },
+          el("option", { value: "one", text: "1 подписка" }),
+          el("option", { value: "many", text: "2+ подписок" }));
+        subModeSel.value = editVariant;
+        subModeSel.onchange = () => { editVariant = subModeSel.value; renderEditor(); };
+        sysSimControls = [subModeSel];
+      }
       setLivePreview({
-        subtitle: "Системный экран · " + sys.name,
+        subtitle: "Системный экран · " + sys.name + (sys.key === "sub" ? (editVariant === "many" ? " (2+ подписок)" : " (1 подписка)") : ""),
         tip: "Кнопки на этом экране создаёт панель Mikan. Текст и медиа обновляются в реальном времени.",
         text: pv.text,
         rows: pv.rows,
         media: pv.media,
-        sim: { status: "", tariff: "", sample: true },
+        sim: { status: "", subs: editVariant, tariff: "", sample: true },
+        simControls: sysSimControls,
         extraVars: pv.extraVars,
         onBack: previewHistory.length ? popPreviewHistory : null,
         onSystemAction: (action, dryRun) => {
@@ -506,12 +536,14 @@ window.MenuTab = (() => {
             renderEditor();
             return true;
           }
-          const targetSys = ACTION_TO_SYS[action];
+          let targetSys = ACTION_TO_SYS[action];
+          if (targetSys === "subs" && settingsDraft && settingsDraft.subs_in_sub) targetSys = "sub";
           if (targetSys && targetSys !== sys.key) {
             if (dryRun) return true;
             previewHistory.push({ kind: "system", id: sys.key });
             selectedKind = "system";
             selectedId = targetSys;
+            if (targetSys === "sub") editVariant = sim.subs === "many" ? "many" : "one";
             renderSidebar();
             renderEditor();
             return true;
@@ -533,11 +565,22 @@ window.MenuTab = (() => {
     const isRoot = shown.id === draft.main || shown.id === draft.expired || shown.id === draft.welcome;
 
     const statusSel = el("select", { title: "Симулятор статуса подписчика" });
-    for (const [v, t] of [["", "Все кнопки"], ["none", "Без подписки"], ["active", "Активная"], ["expired", "Истёкшая"]]) {
+    for (const [v, t] of [["", "Все статусы"], ["none", "Без подписки"], ["active", "Активная"], ["expired", "Истёкшая"]]) {
       statusSel.append(el("option", { value: v, text: t }));
     }
     statusSel.value = sim.status;
     statusSel.onchange = () => { sim.status = statusSel.value; syncPreview(); };
+
+    const subsSel = el("select", { title: "Симулятор количества подписок" });
+    for (const [v, t] of [["", "Все подписки"], ["one", "1 подписка"], ["many", "2+ подписок"]]) {
+      subsSel.append(el("option", { value: v, text: t }));
+    }
+    subsSel.value = sim.subs || "";
+    subsSel.onchange = () => {
+      sim.subs = subsSel.value;
+      if (sim.subs === "one" || sim.subs === "many") editVariant = sim.subs;
+      renderEditor();
+    };
 
     const tariffSel = el("select", { title: "Симулятор тарифа" }, el("option", { value: "", text: "Любой тариф" }));
     for (const t of (view && view.tariffs) || []) tariffSel.append(el("option", { value: t, text: t }));
@@ -554,14 +597,19 @@ window.MenuTab = (() => {
       extraRows.push([{ label: "⬅️ Назад", do: "screen", to: (lastPrev && lastPrev.kind === "custom" ? lastPrev.id : draft.main) || "" }]);
     }
 
+    const previewMany = sim.subs === "many" || (sim.subs === "" && editVariant === "many");
+    const shownText = (previewMany && shown.text_many && shown.text_many.trim()) ? shown.text_many : shown.text;
+    const shownMedia = (previewMany && shown.media_many && shown.media_many.kind && shown.media_many.source) ? shown.media_many : attachment(shown);
+    const modeTag = previewMany ? " · 2+ подписок" : (sim.subs === "one" ? " · 1 подписка" : "");
+
     setLivePreview({
-      subtitle: (sc ? (shown.name || shown.id) : "Стандартное меню Mikan") + " · с примером данных",
+      subtitle: (sc ? (shown.name || shown.id) : "Стандартное меню Mikan") + modeTag + " · с примером данных",
       tip: sc ? "Нажимайте на кнопки в превью — откроются разделы и системные экраны." : "Нажмите «Загрузить стандартное меню Mikan», чтобы отредактировать этот шаблон.",
-      text: shown.text,
+      text: shownText,
       rows: shown.rows,
-      media: attachment(shown),
-      sim,
-      simControls: [statusSel, tariffSel, el("label", { class: "switch small" }, sampleCb, el("span", { text: "Пример" }))],
+      media: shownMedia,
+      sim: { ...sim, subs: previewMany ? "many" : sim.subs },
+      simControls: [statusSel, subsSel, tariffSel, el("label", { class: "switch small" }, sampleCb, el("span", { text: "Пример" }))],
       extraRows,
       onBack: previewHistory.length ? popPreviewHistory : null,
       onNavigate: sc ? (targetId) => {
@@ -574,12 +622,14 @@ window.MenuTab = (() => {
         }
       } : null,
       onSystemAction: sc ? (action, dryRun) => {
-        const targetSys = ACTION_TO_SYS[action];
+        let targetSys = ACTION_TO_SYS[action];
+        if (targetSys === "subs" && settingsDraft && settingsDraft.subs_in_sub) targetSys = "sub";
         if (!targetSys) return false;
         if (dryRun) return true;
         previewHistory.push({ kind: "custom", id: sc.id });
         selectedKind = "system";
         selectedId = targetSys;
+        if (targetSys === "sub") editVariant = (sim.subs === "many" || editVariant === "many") ? "many" : "one";
         renderSidebar();
         renderEditor();
         return true;
@@ -598,20 +648,27 @@ window.MenuTab = (() => {
     settingsDraft.texts = settingsDraft.texts || {};
     settingsDraft.screen_media = settingsDraft.screen_media || {};
 
-    const mainMeta = textMeta(sys.tpl) || { vars: "", hint: "", base: "" };
+    const isSub = sys.key === "sub";
+    const isMany = isSub && editVariant === "many";
+    const activeTplKey = isMany ? "sub.screen_many" : sys.tpl;
+    const activeMediaKey = isMany ? "sub_many" : sys.key;
+
+    const mainMeta = textMeta(activeTplKey) || textMeta(sys.tpl) || { vars: "", hint: "", base: "" };
     const itemMeta = sys.itemTpl ? (textMeta(sys.itemTpl) || { vars: "", hint: "", base: "" }) : null;
 
     const mediaHolder = {};
-    if (settingsDraft.screen_media[sys.key]) {
-      mediaHolder.media = clone(settingsDraft.screen_media[sys.key]);
+    if (settingsDraft.screen_media[activeMediaKey]) {
+      mediaHolder.media = clone(settingsDraft.screen_media[activeMediaKey]);
     }
 
     const ta = el("textarea", {
       rows: "7",
       spellcheck: "false",
-      placeholder: mainMeta.base || "Пусто — стандартный экран Mikan",
+      placeholder: isMany
+        ? "Пусто — используется текст из вкладки «1 подписка»"
+        : (mainMeta.base || "Пусто — стандартный экран Mikan"),
     });
-    ta.value = settingsDraft.texts[sys.tpl] || "";
+    ta.value = settingsDraft.texts[activeTplKey] || "";
     const counter = el("small", { class: "muted" });
 
     const resetBtn = el("button", { type: "button", class: "btn small", text: "Сбросить экран" });
@@ -619,7 +676,8 @@ window.MenuTab = (() => {
       const hasCustom = Boolean(
         (settingsDraft.texts[sys.tpl] || "").trim() ||
         (sys.itemTpl && (settingsDraft.texts[sys.itemTpl] || "").trim()) ||
-        settingsDraft.screen_media[sys.key],
+        settingsDraft.screen_media[sys.key] ||
+        (isSub && ((settingsDraft.texts["sub.screen_many"] || "").trim() || settingsDraft.screen_media.sub_many)),
       );
       resetBtn.disabled = !hasCustom;
     };
@@ -637,8 +695,8 @@ window.MenuTab = (() => {
 
     const setMainText = (val) => {
       ta.value = val;
-      if (val.trim()) settingsDraft.texts[sys.tpl] = val;
-      else delete settingsDraft.texts[sys.tpl];
+      if (val.trim()) settingsDraft.texts[activeTplKey] = val;
+      else delete settingsDraft.texts[activeTplKey];
       drawMeta();
       onChange();
     };
@@ -653,15 +711,19 @@ window.MenuTab = (() => {
       delete settingsDraft.texts[sys.tpl];
       if (sys.itemTpl) delete settingsDraft.texts[sys.itemTpl];
       delete settingsDraft.screen_media[sys.key];
+      if (isSub) {
+        delete settingsDraft.texts["sub.screen_many"];
+        delete settingsDraft.screen_media.sub_many;
+      }
       renderEditor();
       onChange();
     };
 
     const syncMedia = () => {
       if (mediaHolder.media && mediaHolder.media.kind) {
-        settingsDraft.screen_media[sys.key] = { kind: mediaHolder.media.kind, source: (mediaHolder.media.source || "").trim() };
+        settingsDraft.screen_media[activeMediaKey] = { kind: mediaHolder.media.kind, source: (mediaHolder.media.source || "").trim() };
       } else {
-        delete settingsDraft.screen_media[sys.key];
+        delete settingsDraft.screen_media[activeMediaKey];
       }
       drawMeta();
       onChange();
@@ -696,17 +758,36 @@ window.MenuTab = (() => {
     }
 
     let mergeBlock = null;
-    if (sys.key === "sub") {
+    let variantBar = null;
+    if (isSub) {
       const mergeCb = el("input", { type: "checkbox" });
       mergeCb.checked = !!settingsDraft.subs_in_sub;
       mergeCb.onchange = () => {
         settingsDraft.subs_in_sub = mergeCb.checked;
-        drawMeta();
+        renderSystemList();
+        syncPreview();
         onChange();
       };
       mergeBlock = el("div", { class: "subcard stack" },
         el("label", { class: "switch" }, mergeCb, el("span", { text: "Объединить с «Мои подписки» (переключение подписок прямо здесь)" })),
-        el("small", { class: "muted", text: "Если у пользователя несколько подписок, кнопки переключения появятся прямо в этом экране, а отдельная кнопка «Мои подписки (N)» в главном меню скроется." }));
+        el("small", { class: "muted", text: "Когда у человека 2+ подписок, кнопки переключения появятся прямо здесь, а лишний раздел «Мои подписки» скроется." }));
+
+      const hasManyOverride = Boolean((settingsDraft.texts["sub.screen_many"] || "").trim() || (settingsDraft.screen_media.sub_many && settingsDraft.screen_media.sub_many.kind));
+      variantBar = el("div", { class: "row between wrap" },
+        el("div", { class: "subtabs" },
+          el("button", {
+            type: "button",
+            class: "subtab" + (editVariant === "one" ? " active" : ""),
+            text: "1 подписка",
+            onclick: () => { editVariant = "one"; renderEditor(); },
+          }),
+          el("button", {
+            type: "button",
+            class: "subtab" + (editVariant === "many" ? " active" : ""),
+            text: "2+ подписок" + (hasManyOverride ? " •" : ""),
+            onclick: () => { editVariant = "many"; renderEditor(); },
+          })),
+        el("small", { class: "muted", text: isMany ? "Пустые поля берут текст и медиа из «1 подписка»." : "Основной вид экрана." }));
     }
 
     drawMeta();
@@ -719,8 +800,9 @@ window.MenuTab = (() => {
         el("div", { class: "row wrap" }, baseBtn, resetBtn)),
       el("div", { class: "stack gap-top" },
         mergeBlock,
+        variantBar,
         el("div", { class: "field" },
-          el("div", { class: "row between" }, el("label", { text: "Текст экрана (пусто — стандартный Mikan)" }), counter),
+          el("div", { class: "row between" }, el("label", { text: isMany ? "Текст экрана для 2+ подписок (опционально)" : "Текст экрана (пусто — стандартный Mikan)" }), counter),
           markdownToolbar(ta, parseVarKeys(mainMeta.vars), () => setMainText(ta.value)),
           ta,
           mainMeta.hint ? el("small", { class: "muted", text: mainMeta.hint }) : null),
@@ -750,20 +832,36 @@ window.MenuTab = (() => {
     const sc = screens[idx];
     sc.rows = sc.rows || [];
     const isRoot = sc.id === draft.main || sc.id === draft.expired || sc.id === draft.welcome;
+    const supportsMany = sc.id !== draft.welcome;
+    if (!supportsMany && editVariant === "many") editVariant = "one";
+    const isMany = supportsMany && editVariant === "many";
 
     const nameIn = el("input", { type: "text", maxlength: "60", value: sc.name || "", placeholder: "Название раздела (видно только вам)" });
     const backCb = el("input", { type: "checkbox" });
     backCb.checked = !!sc.back;
     backCb.disabled = isRoot;
 
-    const ta = el("textarea", { rows: "7", spellcheck: "false", placeholder: "Текст экрана (поддерживается Markdown и переменные)…" });
-    ta.value = sc.text || "";
+    const mediaHolder = {};
+    if (isMany) {
+      if (sc.media_many) mediaHolder.media = clone(sc.media_many);
+    } else if (attachment(sc)) {
+      mediaHolder.media = clone(attachment(sc));
+    }
+
+    const ta = el("textarea", {
+      rows: "7",
+      spellcheck: "false",
+      placeholder: isMany
+        ? "Пусто — используется основной текст раздела"
+        : "Текст экрана (поддерживается Markdown и переменные)…",
+    });
+    ta.value = isMany ? (sc.text_many || "") : (sc.text || "");
     const counter = el("small", { class: "muted" });
 
     const drawPreview = () => {
-      const med = attachment(sc);
+      const med = isMany ? (sc.media_many || attachment(sc)) : attachment(sc);
       const max = med ? 1000 : 3500;
-      const len = (sc.text || "").length;
+      const len = (ta.value || "").length;
       counter.textContent = len + " / " + max;
       counter.style.color = len > max ? "var(--bad)" : "";
       syncPreview();
@@ -771,9 +869,33 @@ window.MenuTab = (() => {
 
     const titleEl = el("h3", { text: sc.name || sc.id });
     const edited = () => { drawPreview(); renderSidebar(); renderRoots(); onChange(); };
+    const setText = (val) => {
+      ta.value = val;
+      if (isMany) {
+        if (val.trim()) sc.text_many = val;
+        else delete sc.text_many;
+      } else {
+        sc.text = val;
+      }
+      drawPreview();
+      renderSidebar();
+      onChange();
+    };
+    const syncCustomMedia = () => {
+      if (isMany) {
+        if (mediaHolder.media && mediaHolder.media.kind) sc.media_many = { kind: mediaHolder.media.kind, source: (mediaHolder.media.source || "").trim() };
+        else delete sc.media_many;
+      } else {
+        delete sc.photo;
+        if (mediaHolder.media && mediaHolder.media.kind) sc.media = { kind: mediaHolder.media.kind, source: (mediaHolder.media.source || "").trim() };
+        else delete sc.media;
+      }
+      edited();
+    };
+
     nameIn.oninput = () => { sc.name = nameIn.value; titleEl.textContent = sc.name || sc.id; renderSidebar(); renderRoots(); syncPreview(); onChange(); };
     backCb.onchange = () => { sc.back = backCb.checked; edited(); };
-    ta.oninput = () => { sc.text = ta.value; drawPreview(); onChange(); };
+    ta.oninput = () => setText(ta.value);
 
     const delBtn = el("button", {
       type: "button", class: "btn small danger", text: "Удалить раздел",
@@ -783,6 +905,7 @@ window.MenuTab = (() => {
         if (draft.expired === sc.id) draft.expired = "";
         if (draft.welcome === sc.id) draft.welcome = "";
         selectedId = screens[0]?.id || "";
+        editVariant = "one";
         renderRoots();
         renderSidebar();
         renderEditor();
@@ -790,7 +913,27 @@ window.MenuTab = (() => {
       }, "Удалить"),
     });
 
-    const varKeys = ["first_name", "brand", "name", "state", "term", "until", "days", "traffic", "devices", "link", "tg_id"];
+    let variantBar = null;
+    if (supportsMany) {
+      const hasManyOverride = Boolean((sc.text_many && sc.text_many.trim()) || (sc.media_many && sc.media_many.kind));
+      variantBar = el("div", { class: "row between wrap" },
+        el("div", { class: "subtabs" },
+          el("button", {
+            type: "button",
+            class: "subtab" + (editVariant === "one" ? " active" : ""),
+            text: "Основной (1 подписка)",
+            onclick: () => { editVariant = "one"; sim.subs = "one"; renderEditor(); },
+          }),
+          el("button", {
+            type: "button",
+            class: "subtab" + (editVariant === "many" ? " active" : ""),
+            text: "Если 2+ подписок" + (hasManyOverride ? " •" : ""),
+            onclick: () => { editVariant = "many"; sim.subs = "many"; renderEditor(); },
+          })),
+        el("small", { class: "muted", text: isMany ? "Пустые поля берут текст и медиа из основного вида." : "Кнопки настраиваются ниже (можно фильтровать по 1 / 2+ подписок)." }));
+    }
+
+    const varKeys = ["first_name", "brand", "name", "state", "term", "until", "days", "traffic", "devices", "subs_count", "link", "tg_id"];
     drawPreview();
 
     wrap.append(el("div", { class: "card" },
@@ -801,11 +944,12 @@ window.MenuTab = (() => {
         el("div", { class: "row between wrap" },
           el("div", { class: "field", style: "flex:1;min-width:220px" }, el("label", { text: "Название раздела" }), nameIn),
           el("label", { class: "switch", style: "margin-top:16px" }, backCb, el("span", { text: isRoot ? "Корневой экран (без «Назад»)" : "Кнопка «Назад» внизу" }))),
+        variantBar,
         el("div", { class: "field" },
-          el("div", { class: "row between" }, el("label", { text: "Текст раздела" }), counter),
-          markdownToolbar(ta, varKeys, () => { sc.text = ta.value; drawPreview(); onChange(); }),
+          el("div", { class: "row between" }, el("label", { text: isMany ? "Текст раздела для 2+ подписок (опционально)" : "Текст раздела" }), counter),
+          markdownToolbar(ta, varKeys, () => setText(ta.value)),
           ta),
-        mediaEditor(sc, edited),
+        mediaEditor(mediaHolder, syncCustomMedia),
         el("div", { class: "field" }, el("label", { text: "Кнопки раздела" }), rowsEditor(sc.rows, edited)))));
   }
 
