@@ -422,7 +422,11 @@
           <textarea autocomplete="off" id="export-text" rows="4" readonly hidden class="gap-top-sm"></textarea>
           <div class="field gap-top">
             <label for="import-text">Загрузить из JSON (вставьте текст или выберите файл)</label>
-            <input autocomplete="off" type="file" id="import-file" accept=".json,application/json">
+            <div class="row wrap">
+              <input autocomplete="off" type="file" id="import-file" accept=".json,application/json" hidden>
+              <label for="import-file" class="btn small">Выбрать файл .json</label>
+              <span id="import-file-name" class="muted small">Файл не выбран</span>
+            </div>
             <textarea autocomplete="off" id="import-text" rows="4" spellcheck="false" placeholder="Вставьте JSON из «Выгрузить JSON»"></textarea>
           </div>
           <div class="row wrap gap-top-sm">

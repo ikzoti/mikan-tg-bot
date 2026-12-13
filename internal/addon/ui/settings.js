@@ -404,6 +404,7 @@
   $("import-file").onchange = async (ev) => {
     const f = ev.target.files?.[0];
     if (!f) return;
+    $("import-file-name").textContent = f.name;
     $("import-text").value = await f.text();
   };
   $("import-btn").onclick = async () => {
