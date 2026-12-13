@@ -31,6 +31,8 @@ type screenTpl struct {
 
 const (
 	tplSub         = "sub.screen"
+	tplSubs        = "subs.screen"
+	tplSubItem     = "subs.item"
 	tplShopList    = "shop.list"
 	tplShopItem    = "shop.item"
 	tplTariff      = "shop.tariff"
@@ -47,6 +49,12 @@ const lineHint = "Пусто — как в mikan. Строка, где пере�
 var screenTemplates = []screenTpl{
 	{tplSub, "«Подписка» — экран подписки", "{name} {state} {term} {until} {days} {traffic} {used} {limit} {left} {pools} {reset} {devices} {link} {brand}", "",
 		"**Подписка «{name}»**\n{state}\n\n📅 {term}\n📦 {traffic}\n📦 {pools}\n🔄 Обновится: {reset}\n📱 Устройства: {devices}"},
+	{tplSubs, "«Мои подписки» — переключение подписок", "{title} {count} {current} {list} {brand} {first_name}",
+		"{title} — заголовок («Какую подписку показать?»), {count} — количество подписок, {current} — название текущей, {list} — список подписок по шаблону строки ниже.",
+		"**{title}**\n\n{list}"},
+	{tplSubItem, "«Мои подписки»: как выглядит одна подписка", "{n} {name} {state} {term} {until} {days} {traffic} {mark}",
+		"{mark} — «✓ » у текущей активной подписки в боте (пусто у остальных).",
+		"{n}. {mark}**{name}** — {state} · {term}"},
 	{tplShopList, "«Продлить» и «Купить подписку» — меню покупки", "{title} {tariffs} {brand}",
 		"{title} — заголовок («Выберите тариф» или «Продление подписки…», меняется в «Покупка»), {tariffs} — тарифы, каждый по шаблону строки ниже.",
 		"**{title}**\n\n{tariffs}"},
@@ -185,6 +193,59 @@ func withNoticeHTML(notice, text string) string {
 		return text
 	}
 	return html.EscapeString(notice) + "\n\n" + text
+}
+
+// subsScreenText renders the subscription switcher screen ("w") from subs.screen / subs.item templates.
+func (b *Bot) subsScreenText(ctx context.Context, w *words, chat int64, list []db.User, cur db.User, now time.Time) (string, bool) {
+	screen, item, ok := b.templates(tplSubs, tplSubItem)
+	if !ok {
+		return "", false
+	}
+	items := make([]string, 0, len(list))
+	for i, s := range list {
+		state := domain.State(s, 0, now)
+		stateText := w.stateOff
+		switch state {
+		case domain.StateActive:
+			stateText = w.stateActive
+		case domain.StateExpiring:
+			stateText = w.stateExpiring
+		case domain.StateLimited:
+			stateText = w.stateLimited
+		case domain.StateExpired:
+			stateText = w.stateExpired
+		}
+		until, days, term := w.forever, "—", w.forever
+		if s.ExpiresAt.Valid {
+			exp := time.Unix(s.ExpiresAt.Int64, 0).UTC()
+			left := int((exp.Sub(now) + 24*time.Hour - time.Second) / (24 * time.Hour))
+			until = w.date(exp)
+			days = w.days(max(0, left))
+			term = fmt.Sprintf(w.termUntil, until, days)
+		}
+		used := w.bytes(s.UsedUp + s.UsedDown)
+		traffic := fmt.Sprintf(w.trafficNoLimit, used)
+		if s.TrafficLimit.Valid {
+			traffic = fmt.Sprintf(w.trafficOf, used, w.bytes(s.TrafficLimit.Int64))
+		}
+		mark := ""
+		if s.ID == cur.ID {
+			mark = "✓ "
+		}
+		items = append(items, fillTemplate(item, map[string]string{
+			"n": strconv.Itoa(i + 1), "name": s.Name, "state": stateText,
+			"term": term, "until": until, "days": days, "traffic": traffic, "mark": mark,
+		}, nil))
+	}
+	renderedList := joinItems(item, items)
+	text := fillTemplate(screen, map[string]string{
+		"title":      w.switchTitle,
+		"count":      strconv.Itoa(len(list)),
+		"current":    cur.Name,
+		"brand":      b.brand(ctx),
+		"first_name": b.firstName(chat),
+	}, map[string]string{"list": renderedList})
+	return text, true
 }
 
 // subScreenText is the subscription screen by the template, with the line about a new link

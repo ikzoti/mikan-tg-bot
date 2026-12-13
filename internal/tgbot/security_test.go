@@ -412,3 +412,46 @@ func TestSystemScreenPageAttachesMediaAndFallsBackWhenTooLong(t *testing.T) {
 		t.Fatalf("expected long system screen to fall back to plain text without media, got %+v", longPage.media)
 	}
 }
+
+func TestSubsScreenTemplateAndCheckmarkPreserved(t *testing.T) {
+	if got := StripLeadingEmoji("✓ admin"); got != "✓ admin" {
+		t.Fatalf("StripLeadingEmoji stripped checkmark: got %q", got)
+	}
+	if got := StripLeadingEmoji("🔁 Мои подписки"); got != "Мои подписки" {
+		t.Fatalf("StripLeadingEmoji did not strip leading emoji: got %q", got)
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient("http://localhost", "tok", nil)
+	out := tgate.NewOutbox(client, tgate.DefaultLimits, time.Now, func(int64) {}, func(error) {})
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: &stubBackend{}, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	set := plus.NewStore(nil, log)
+	bot.Plus(set, log)
+
+	cfg := plus.Default()
+	cfg.Texts["subs.screen"] = "**{title}** ({count})\n\n{list}"
+	cfg.Texts["subs.item"] = "{n}. {mark}**{name}**"
+	cfg.ScreenMedia["subs"] = plus.Media{Kind: "photo", Source: "https://cdn.example/subs.png"}
+	if err := cfg.Valid(); err != nil {
+		t.Fatalf("subs config invalid: %v", err)
+	}
+	if err := CheckTexts(&cfg); err != nil {
+		t.Fatalf("subs texts invalid: %v", err)
+	}
+	set.Use(cfg)
+
+	w := wordsFor("ru")
+	list := []db.User{{ID: 1, Name: "admin", Status: "active"}, {ID: 2, Name: "тестик", Status: "active"}}
+	txt, ok := bot.subsScreenText(context.Background(), w, 100, list, list[0], time.Now())
+	if !ok {
+		t.Fatal("expected subsScreenText to render template")
+	}
+	if txt == "" || len(txt) < 10 {
+		t.Fatalf("unexpected subsScreenText: %q", txt)
+	}
+	page := bot.screenPage("subs", txt, nil)
+	if page.media == nil || page.media.Source != "https://cdn.example/subs.png" {
+		t.Fatalf("expected subs screen media attached, got %+v", page.media)
+	}
+}

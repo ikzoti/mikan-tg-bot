@@ -20,6 +20,7 @@ type EmojiItem struct {
 // SystemScreenMediaKeys maps each system screen key to its template text key in Settings.Texts.
 var SystemScreenMediaKeys = map[string]string{
 	"sub":     "sub.screen",
+	"subs":    "subs.screen",
 	"connect": "connect.screen",
 	"devices": "devices.screen",
 	"shop":    "shop.list",

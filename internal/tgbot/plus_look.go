@@ -322,6 +322,9 @@ func StripLeadingEmoji(s string) string {
 }
 
 func isEmojiPart(r rune) bool {
+	if r == 0x2713 { // keep plain checkmark ✓ (used to mark the currently selected subscription)
+		return false
+	}
 	switch {
 	case r == 0x200D, r == 0xFE0F, r == 0xFE0E, r == 0x20E3:
 		return true

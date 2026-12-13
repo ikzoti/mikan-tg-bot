@@ -561,7 +561,7 @@ window.K = (() => {
     };
     const displayLabel = (label, hasIcon) => {
       const raw = label || "…";
-      if (!hasIcon || !stripEmoji) return raw;
+      if (!hasIcon || !stripEmoji || raw.startsWith("✓")) return raw;
       const stripped = raw.replace(/^[\p{Extended_Pictographic}\u2600-\u27BF\u2B00-\u2BFF\u2300-\u23FF\u2190-\u21FF\u200D\uFE0E\uFE0F\u20E3]+\s*/u, "");
       return stripped || raw;
     };

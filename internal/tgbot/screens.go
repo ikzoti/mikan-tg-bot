@@ -190,7 +190,11 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			}
 			rows = append(rows, []tgate.Button{{Text: mark + s.Name, CallbackData: "u:" + strconv.FormatInt(s.ID, 10)}})
 		}
-		return textPage(w.switchTitle, &tgate.Keyboard{InlineKeyboard: append(rows, back)})
+		text := html.EscapeString(w.switchTitle)
+		if t, ok := b.subsScreenText(ctx, w, chat, list, u, now); ok {
+			text = t
+		}
+		return b.screenPage("subs", withNotice(text), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	}
 	if page, shown := b.treeFor(ctx, cfg, w, chat, "m", "", notice, subsOf{list: list, u: u, ok: ok}); shown {
 		return page

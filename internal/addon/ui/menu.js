@@ -14,6 +14,15 @@ window.MenuTab = (() => {
       buttonsNote: "Кнопки «Докупить трафик», «Новая ссылка», «Убрать из бота» и «Назад» создаёт панель Mikan.",
     },
     {
+      key: "subs",
+      name: "Мои подписки",
+      short: "Переключение, если подписок несколько",
+      tpl: "subs.screen",
+      itemTpl: "subs.item",
+      itemTitle: "Как выглядит одна подписка в списке",
+      buttonsNote: "Кнопки переключения подписок и «Назад» создаёт панель Mikan. Кнопку «Мои подписки» в главном меню можно добавить вручную (действие «Мои подписки») или оставить автоматической внизу.",
+    },
+    {
       key: "connect",
       name: "Подключить устройство",
       short: "Инструкция, копирование ссылки и QR",
@@ -58,6 +67,7 @@ window.MenuTab = (() => {
 
   const ACTION_TO_SYS = {
     sub: "sub",
+    subs: "subs",
     connect: "connect",
     devices: "devices",
     buy: "shop",
@@ -327,6 +337,25 @@ window.MenuTab = (() => {
         [sysButton("traffic", texts.buyTraffic || "Докупить трафик", { do: "traffic" })],
         [sysButton("newlink", "Новая ссылка", { do: "newlink" })],
         [sysButton("remove", texts.removeSub || "Убрать из бота", { do: "remove" })],
+        backRow,
+      ];
+    } else if (sys.key === "subs") {
+      const sampleSubs = [
+        { n: "1", name: "Основная", state: texts.stateActive || "✅ Всё работает", term: "до 12 янв 2027 · осталось 30 дней", until: "12 янв 2027", days: "30 дней", traffic: "12,4 ГБ, безлимит", mark: "✓ " },
+        { n: "2", name: "Запасная", state: texts.stateExpired || "⛔️ Подписка закончилась", term: "до 1 дек 2026 · осталось 0 дней", until: "1 дек 2026", days: "0 дней", traffic: "4,1 ГБ, безлимит", mark: "" },
+      ];
+      const sep = rawItem.includes("\n") ? "\n\n" : "\n";
+      extraVars = {
+        ...extraVars,
+        title: texts.switchTitle || "Какую подписку показать?",
+        count: "2",
+        current: "Основная",
+        first_name: "Анна",
+        list: sampleSubs.map((s) => fillPlainVars(rawItem, s)).join(sep),
+      };
+      rows = [
+        [sysButton("subitem", "✓ Основная")],
+        [sysButton("subitem", "Запасная")],
         backRow,
       ];
     } else if (sys.key === "connect") {
