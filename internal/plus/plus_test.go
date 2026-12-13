@@ -59,3 +59,25 @@ func TestBroadcastValidatesTariffs(t *testing.T) {
 		t.Fatalf("normalized tariffs = %v", b.Tariffs)
 	}
 }
+
+func TestSettingsScreenMediaNormalizeAndValidate(t *testing.T) {
+	s := Default()
+	s.ScreenMedia = map[string]Media{
+		"sub":     {Kind: "photo", Source: "https://cdn.example/sub.png"},
+		"connect": {Kind: "animation", Source: "CgACAgIAAxkBAAIB"},
+		"unknown": {Kind: "photo", Source: "https://cdn.example/drop.png"},
+		"empty":   {},
+	}
+	s.Normalize()
+	if len(s.ScreenMedia) != 2 {
+		t.Fatalf("expected 2 valid screen media entries after Normalize, got %+v", s.ScreenMedia)
+	}
+	if err := s.Valid(); err != nil {
+		t.Fatalf("valid screen media rejected: %v", err)
+	}
+
+	s.ScreenMedia["sub"] = Media{Kind: "photo", Source: "javascript:alert(1)"}
+	if err := s.Valid(); err == nil {
+		t.Fatal("expected invalid URL in screen_media to fail validation")
+	}
+}

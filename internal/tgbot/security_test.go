@@ -384,3 +384,31 @@ func TestDressAppliesIconsToEverySystemButtonIncludingCopyAndQR(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemScreenPageAttachesMediaAndFallsBackWhenTooLong(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := tgate.NewClient("http://localhost", "tok", nil)
+	out := tgate.NewOutbox(client, tgate.DefaultLimits, time.Now, func(int64) {}, func(error) {})
+	var wg sync.WaitGroup
+	bot := New(Deps{Backend: &stubBackend{}, Client: client, Outbox: out, Go: wg.Go, Log: log, Now: time.Now})
+	set := plus.NewStore(nil, log)
+	bot.Plus(set, log)
+
+	cfg := plus.Default()
+	cfg.ScreenMedia["sub"] = plus.Media{Kind: "photo", Source: "https://cdn.example/sub.png"}
+	set.Use(cfg)
+
+	shortPage := bot.screenPage("sub", "<b>Подписка</b>\nАктивна", nil)
+	if shortPage.media == nil || shortPage.media.Source != "https://cdn.example/sub.png" {
+		t.Fatalf("expected photo media attached to short system screen, got %+v", shortPage.media)
+	}
+
+	longText := make([]byte, plus.MaxPhotoText+50)
+	for i := range longText {
+		longText[i] = 'a'
+	}
+	longPage := bot.screenPage("sub", string(longText), nil)
+	if longPage.media != nil {
+		t.Fatalf("expected long system screen to fall back to plain text without media, got %+v", longPage.media)
+	}
+}

@@ -10,10 +10,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"mikanbot/internal/billing"
 	"mikanbot/internal/db"
 	"mikanbot/internal/domain"
+	"mikanbot/internal/plus"
+	"mikanbot/internal/tgate"
 )
 
 // The bot's screens by the admin's templates: the whole text of a screen, and
@@ -84,6 +87,34 @@ func (b *Bot) tpl(key string) string {
 		return ""
 	}
 	return b.x.set.Get().Texts[key]
+}
+
+// screenMedia returns the optional media attachment configured for a system screen key.
+func (b *Bot) screenMedia(key string) *plus.Media {
+	if b.x == nil {
+		return nil
+	}
+	m, ok := b.x.set.Get().ScreenMedia[key]
+	if !ok || m.Kind == "" || m.Source == "" {
+		return nil
+	}
+	cp := m
+	return &cp
+}
+
+var htmlTagRe = regexp.MustCompile(`<[^>]+>`)
+
+// screenPage wraps a system screen with its optional media attachment, automatically falling
+// back to plain text if dynamic content exceeds Telegram's caption limit (1024 chars).
+func (b *Bot) screenPage(key, text string, kb *tgate.Keyboard) menuPage {
+	p := textPage(text, kb)
+	if m := b.screenMedia(key); m != nil {
+		plain := html.UnescapeString(htmlTagRe.ReplaceAllString(text, ""))
+		if utf8.RuneCountInString(plain) <= plus.MaxPhotoText {
+			p.media = m
+		}
+	}
+	return p
 }
 
 // templates are a screen's template and its line's, each mikan's when only the other is the

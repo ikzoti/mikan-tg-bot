@@ -24,7 +24,7 @@
       </button>
       <button type="button" role="tab" class="nav-item" data-tab="menu" aria-selected="true">
         <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1.5"/><rect x="3" y="10" width="8" height="4" rx="1.5"/><rect x="13" y="10" width="8" height="4" rx="1.5"/><rect x="3" y="16" width="18" height="4" rx="1.5"/></svg>
-        <span>Меню и разделы</span>
+        <span>Меню и экраны</span>
       </button>
       <button type="button" role="tab" class="nav-item" data-tab="notify" aria-selected="false">
         <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
@@ -64,13 +64,13 @@
     </div>
     <div id="refused-banner" class="banner warn" hidden></div>
 
-    <!-- TAB 1: MENU -->
+    <!-- TAB 1: MENU & SYSTEM SCREENS -->
     <section class="tab-panel" data-panel="menu">
       <div class="card">
         <div class="row between wrap">
           <div>
-            <h2>Меню и разделы</h2>
-            <p class="hint">Соберите экраны бота или возьмите за основу стандартное меню Mikan.</p>
+            <h2>Меню и экраны</h2>
+            <p class="hint">Ваши разделы меню и системные экраны бота в одном месте — тексты, кнопки и медиа-вложения.</p>
           </div>
           <label id="menu-on-wrap" class="switch" hidden><input autocomplete="off" type="checkbox" id="menu-on" disabled><span>Включить своё меню</span></label>
         </div>
@@ -78,7 +78,7 @@
         <div id="menu-populated" hidden>
           <div class="row between wrap gap-top">
             <div class="row wrap">
-              <h3>Разделы</h3>
+              <h3>Разделы меню</h3>
               <div id="menu-health"></div>
             </div>
             <div class="row wrap">
@@ -116,6 +116,16 @@
             <button type="button" class="btn primary" id="menu-empty-starter">Загрузить стандартное меню Mikan</button>
             <button type="button" class="btn" id="menu-empty-add">+ Создать раздел с нуля</button>
           </div>
+        </div>
+
+        <div class="sys-screens-sep gap-top">
+          <div class="row between wrap">
+            <div>
+              <h3>Системные экраны бота</h3>
+              <p class="hint">Подписка, подключение, устройства и покупка — можно менять шаблон текста, вид списка и прикреплять медиа.</p>
+            </div>
+          </div>
+          <div id="sys-screen-list" class="screen-pills gap-top-sm"></div>
         </div>
       </div>
 
@@ -235,7 +245,7 @@
       <div class="subtab-bar">
         <div class="subtabs" role="tablist" aria-label="Оформление и тексты">
           <button type="button" class="subtab active" data-subtab="emoji">Эмодзи и иконки</button>
-          <button type="button" class="subtab" data-subtab="texts">Тексты экранов</button>
+          <button type="button" class="subtab" data-subtab="texts">Фразы и статусы</button>
         </div>
         <span id="texts-count" class="muted small" hidden></span>
       </div>
@@ -292,9 +302,14 @@
 
       <div class="subpanel" data-subpanel="texts" hidden>
         <div class="card">
-          <h2>Тексты системных экранов</h2>
-          <p class="hint">Переопределение встроенных текстов (экран подписки, устройств, магазина, ошибок). Пустое поле оставляет стандартный текст Mikan.</p>
-          <input autocomplete="off" type="text" id="texts-search" class="narrow-input gap-top-sm" placeholder="Поиск по текстам (Устройства, Назад, пробный)…" disabled>
+          <div class="row between wrap">
+            <div>
+              <h2>Системные фразы и статусы</h2>
+              <p class="hint">Надписи кнопок, статусы подписки, сообщения об оплате и ошибках. Полные экраны (Подписка, Подключение, Устройства, Магазин) и их медиа настраиваются в «Меню и экраны».</p>
+            </div>
+            <button type="button" class="btn small" id="goto-sys-screens">Открыть системные экраны</button>
+          </div>
+          <input autocomplete="off" type="text" id="texts-search" class="narrow-input gap-top-sm" placeholder="Поиск по фразам (Устройства, Назад, пробный)…" disabled>
           <div id="texts-list" class="gap-top-sm"></div>
         </div>
       </div>

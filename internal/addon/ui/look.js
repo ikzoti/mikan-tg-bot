@@ -124,8 +124,9 @@ window.LookTab = (() => {
   }
 
   function updateTextCount() {
-    const n = Object.values(draft.texts || {}).filter((v) => String(v).trim()).length;
-    $("texts-count").textContent = n ? "Изменено текстов: " + n : "Все тексты встроенные";
+    const phraseKeys = new Set(((view && view.texts) || []).filter((t) => !t.base).map((t) => t.key));
+    const n = Object.entries(draft.texts || {}).filter(([k, v]) => phraseKeys.has(k) && String(v).trim()).length;
+    $("texts-count").textContent = n ? "Изменено фраз: " + n : "Все фразы стандартные";
   }
 
   function filterTexts() {
@@ -148,6 +149,8 @@ window.LookTab = (() => {
     draft.texts = draft.texts || {};
     const groups = new Map();
     for (const t of (view && view.texts) || []) {
+      // Full screen templates (with .base) live unified inside «Меню и экраны».
+      if (t.base) continue;
       if (!groups.has(t.group)) groups.set(t.group, []);
       groups.get(t.group).push(t);
     }

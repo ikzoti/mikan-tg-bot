@@ -521,11 +521,11 @@ window.K = (() => {
   }
 
   // Reusable Telegram Preview Bubble (with optional interactive navigation & status/tariff filter)
-  function tgPreview({ text, rows, media, sim, onNavigate, extraRows }) {
+  function tgPreview({ text, rows, media, sim, onNavigate, onSystemAction, extraRows, extraVars }) {
     const bubble = el("div", { class: "tg-bubble" });
     if (media) bubble.append(el("div", { class: "tg-media-tag", text: "📎 " + (MEDIA_NAMES[media.kind] || "Медиа") }));
     const body = el("div", { class: "tg-text" });
-    const sampleVars = sim && sim.sample ? {
+    const baseVars = sim && sim.sample ? {
       brand: (appCtx.getView()?.brand) || "Мой VPN",
       first_name: "Анна",
       name: "Основная",
@@ -535,10 +535,16 @@ window.K = (() => {
       until: "12 янв 2027",
       days: "30 дней",
       traffic: "12,4 ГБ, без лимита",
+      used: "12,4 ГБ",
+      limit: "без лимита",
+      left: "без лимита",
+      pools: "",
+      reset: "1 фев",
       devices: "2 из 5",
       link: "https://sub.example/demo-token",
       tg_id: "123456789",
     } : null;
+    const sampleVars = baseVars ? { ...baseVars, ...(extraVars || {}) } : (extraVars || null);
     body.innerHTML = renderMarkdown(text || "", sampleVars);
     bubble.append(body);
 
@@ -558,12 +564,14 @@ window.K = (() => {
           if (sim.status === "none" && ["sub", "devices", "connect", "copy", "qr", "renew", "traffic", "subs"].includes(b.do)) continue;
           if (b.tariffs && b.tariffs.length && sim.tariff && !b.tariffs.includes(sim.tariff)) continue;
         }
-        const clickable = Boolean(onNavigate && b.do === "screen" && b.to);
+        const navScreen = Boolean(onNavigate && b.do === "screen" && b.to);
+        const navSys = Boolean(!navScreen && onSystemAction && b.do && onSystemAction(b.do, true));
+        const clickable = navScreen || navSys;
         const btn = el("button", {
           type: "button",
           class: "tg-btn " + (b.style || "") + (clickable ? " clickable" : ""),
-          title: clickable ? "Нажмите, чтобы перейти в раздел «" + b.to + "»" : (b.do || ""),
-          onclick: clickable ? () => onNavigate(b.to) : null,
+          title: navScreen ? "Нажмите, чтобы перейти в раздел «" + b.to + "»" : navSys ? "Нажмите, чтобы открыть системный экран" : (b.do || ""),
+          onclick: navScreen ? () => onNavigate(b.to) : navSys ? () => onSystemAction(b.do, false) : null,
         }, b.icon ? el("span", { class: "tg-icon-dot", text: iconChar(b.icon) }) : null, b.label || "…");
         line.append(btn);
       }
@@ -573,7 +581,7 @@ window.K = (() => {
   }
 
   // Update permanent sticky right column ("Как увидит подписчик")
-  function setLivePreview({ subtitle, tip, text, rows, media, sim, simControls, onNavigate, onBack, extraRows }) {
+  function setLivePreview({ subtitle, tip, text, rows, media, sim, simControls, onNavigate, onSystemAction, onBack, extraRows, extraVars }) {
     const stage = $("live-preview-stage");
     if (!stage) return;
     $("live-preview-sub").textContent = subtitle || "С примером данных";
@@ -594,7 +602,7 @@ window.K = (() => {
       simBox.replaceChildren();
       if (simOpts) simOpts.hidden = true;
     }
-    stage.replaceChildren(tgPreview({ text, rows, media, sim, onNavigate, extraRows }));
+    stage.replaceChildren(tgPreview({ text, rows, media, sim, onNavigate, onSystemAction, extraRows, extraVars }));
     const tipNode = $("live-preview-tip");
     if (tipNode) {
       tipNode.textContent = tip || "";

@@ -51,9 +51,11 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		home := []tgate.Button{{Text: w.back, CallbackData: "m"}}
 		switch cmd {
 		case "b":
-			return textPage(b.shopList(ctx, w, w.buyTitle, "tn", notice, home))
+			t, kb := b.shopList(ctx, w, w.buyTitle, "tn", notice, home)
+			return b.screenPage("shop", t, kb)
 		case "tn":
-			return textPage(b.shopTariff(ctx, w, arg, "tn", "pn", shopBack(w, "tn", arg, "b")))
+			t, kb := b.shopTariff(ctx, w, arg, "tn", "pn", shopBack(w, "tn", arg, "b"))
+			return b.screenPage("tariff", t, kb)
 		case "pn":
 			id, _, _ := strings.Cut(arg, ":")
 			return textPage(b.shopInvoice(ctx, w, chat, 0, arg, []tgate.Button{{Text: w.back, CallbackData: "tn:" + id}}))
@@ -84,7 +86,8 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 	}
 	switch cmd {
 	case "t":
-		return textPage(b.shopTariff(ctx, w, arg, "t", "py", shopBack(w, "t", arg, "r")))
+		t, kb := b.shopTariff(ctx, w, arg, "t", "py", shopBack(w, "t", arg, "r"))
+		return b.screenPage("tariff", t, kb)
 	case "py":
 		id, _, _ := strings.Cut(arg, ":")
 		return textPage(b.shopInvoice(ctx, w, chat, u.ID, arg, []tgate.Button{{Text: w.back, CallbackData: "t:" + id}}))
@@ -113,7 +116,7 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			rows = append(rows, []tgate.Button{*newLink})
 		}
 		rows = append(rows, []tgate.Button{{Text: w.removeSub, CallbackData: "rm"}})
-		return textPage(withNotice(strings.Join(lines, "\n")), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
+		return b.screenPage("sub", withNotice(strings.Join(lines, "\n")), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	case "rm":
 		return textPage(withNotice(html.EscapeString(fmt.Sprintf(w.confirmRemove, u.Name))), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{
 			{{Text: w.yesRemove, CallbackData: "rd:" + strconv.FormatInt(u.ID, 10)}, {Text: w.cancel, CallbackData: "s"}}}})
@@ -124,10 +127,18 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		}
 		return textPage(withNotice(text), kb)
 	case "x", "xk", "xp":
-		return textPage(b.trafficShop(ctx, w, chat, u, cmd, arg, notice))
+		t, kb := b.trafficShop(ctx, w, chat, u, cmd, arg, notice)
+		if cmd == "x" {
+			return b.screenPage("traffic", t, kb)
+		}
+		return textPage(t, kb)
 	case "d", "dc":
 		id, _ := strconv.ParseInt(arg, 10, 64)
-		return textPage(b.devices(ctx, w, u, cmd, id, notice, now))
+		t, kb := b.devices(ctx, w, u, cmd, id, notice, now)
+		if cmd == "d" {
+			return b.screenPage("devices", t, kb)
+		}
+		return textPage(t, kb)
 	case "qr":
 		if canQR(vars["link"]) {
 			return menuPage{qr: vars["link"], kb: &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "c"}}}}}
@@ -149,7 +160,7 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		if btn, ok := b.pageButton(ctx, cfg, w, w.openPage); ok {
 			rows = append(rows, []tgate.Button{btn})
 		}
-		return textPage(withNotice(text), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
+		return b.screenPage("connect", withNotice(text), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	case "r":
 		if offers, _ := b.offers(ctx); len(offers) > 0 {
 			text, kb := b.shopList(ctx, w, fmt.Sprintf(w.renewTitle, u.Name), "t", notice, nil)
@@ -157,13 +168,13 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 				kb.InlineKeyboard = append(kb.InlineKeyboard, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})
 			}
 			kb.InlineKeyboard = append(kb.InlineKeyboard, back)
-			return textPage(text, kb)
+			return b.screenPage("shop", text, kb)
 		}
 		rows := [][]tgate.Button{}
 		if sup := b.menuSupport(ctx, cfg); sup != "" {
 			rows = append(rows, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})
 		}
-		return textPage(withNotice(render(pick(cfg.Texts.Renew, w.renew), vars)), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
+		return b.screenPage("shop", withNotice(render(pick(cfg.Texts.Renew, w.renew), vars)), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	case "p":
 		for _, btn := range cfg.Buttons {
 			if btn.Action == "page" && btn.ID == arg {

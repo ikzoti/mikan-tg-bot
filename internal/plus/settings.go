@@ -17,13 +17,24 @@ type EmojiItem struct {
 	Char string `json:"char,omitempty"`
 }
 
+// SystemScreenMediaKeys maps each system screen key to its template text key in Settings.Texts.
+var SystemScreenMediaKeys = map[string]string{
+	"sub":     "sub.screen",
+	"connect": "connect.screen",
+	"devices": "devices.screen",
+	"shop":    "shop.list",
+	"tariff":  "shop.tariff",
+	"traffic": "traffic.screen",
+}
+
 // Settings are saved as one JSON value in the panel KV store (key "settings").
 type Settings struct {
-	Look     Look              `json:"look"`
-	Guard    guard.Config      `json:"guard"`
-	Texts    map[string]string `json:"texts"`
-	TestChat int64             `json:"test_chat,omitempty"`
-	Saved    int64             `json:"saved"`
+	Look        Look              `json:"look"`
+	Guard       guard.Config      `json:"guard"`
+	Texts       map[string]string `json:"texts"`
+	ScreenMedia map[string]Media  `json:"screen_media,omitempty"`
+	TestChat    int64             `json:"test_chat,omitempty"`
+	Saved       int64             `json:"saved"`
 }
 
 // Look controls button icons/colours, inline emoji replacements, and the emoji library.
@@ -107,8 +118,9 @@ func Default() Settings {
 			Emoji:      map[string]string{},
 			Library:    []EmojiItem{},
 		},
-		Guard: guard.DefaultConfig(),
-		Texts: map[string]string{},
+		Guard:       guard.DefaultConfig(),
+		Texts:       map[string]string{},
+		ScreenMedia: map[string]Media{},
 	}
 }
 
@@ -181,6 +193,21 @@ func (s *Settings) Normalize() {
 		}
 		s.Texts[k] = v
 	}
+	if s.ScreenMedia == nil {
+		s.ScreenMedia = map[string]Media{}
+	}
+	for k, m := range s.ScreenMedia {
+		if _, ok := SystemScreenMediaKeys[k]; !ok {
+			delete(s.ScreenMedia, k)
+			continue
+		}
+		nm := m.normalized()
+		if nm == nil {
+			delete(s.ScreenMedia, k)
+			continue
+		}
+		s.ScreenMedia[k] = *nm
+	}
 }
 
 func (s *Settings) Valid() error {
@@ -218,6 +245,16 @@ func (s *Settings) Valid() error {
 		}
 		if utf8.RuneCountInString(it.Char) > 8 {
 			return &FieldError{fmt.Sprintf("look.library.%d.char", i), "символ эмодзи — до 8 символов"}
+		}
+	}
+	for k, m := range s.ScreenMedia {
+		tplKey, ok := SystemScreenMediaKeys[k]
+		if !ok {
+			return &FieldError{"screen_media." + k, "неизвестный системный экран " + k}
+		}
+		mm := m
+		if err := mm.valid("screen_media."+k, s.Texts[tplKey]); err != nil {
+			return err
 		}
 	}
 	if s.TestChat < 0 {

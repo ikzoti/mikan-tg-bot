@@ -15,6 +15,10 @@
     const s = clone(raw || {});
     const look = s.look || {};
     const guard = s.guard || {};
+    const screenMedia = {};
+    for (const [k, m] of Object.entries(s.screen_media || {})) {
+      if (m && m.kind) screenMedia[k] = { kind: String(m.kind).trim(), source: String(m.source || "").trim() };
+    }
     return {
       look: {
         on: !!look.on,
@@ -32,6 +36,7 @@
         transfer_cooldown_hours: Number(guard.transfer_cooldown_hours) || 6,
       },
       texts: s.texts || {},
+      screen_media: screenMedia,
       test_chat: Number(s.test_chat) || 0,
     };
   }
@@ -226,6 +231,7 @@
       draftSettings = clone(incomingSettings);
       bindSettingsInputs(draftSettings);
       LookTab.bindDraft(v, draftSettings);
+      MenuTab.bindSettings(draftSettings);
     } else {
       savedSettings = clone(incomingSettings);
       LookTab.updateView(v);
@@ -267,6 +273,7 @@
         draftSettings = clone(norm);
         bindSettingsInputs(draftSettings);
         LookTab.bindDraft(latest, draftSettings);
+        MenuTab.bindSettings(draftSettings);
       }
       if (MenuTab.dirty()) {
         const r = await rpc("PUT", "/menu", MenuTab.getDraft(), 20000, 2);
@@ -299,7 +306,12 @@
     onDirty: updateSavebar,
   });
 
-  MenuTab.init(updateSavebar);
+  MenuTab.init(updateSavebar, () => {
+    showTab("look");
+    const lookPanel = document.querySelector('[data-panel="look"]');
+    const emojiBtn = lookPanel && lookPanel.querySelector('.subtab[data-subtab="emoji"]');
+    if (emojiBtn) emojiBtn.click();
+  });
   NotifyTab.init(updateSavebar);
   BroadcastTab.init();
   LookTab.init(updateSavebar);
@@ -316,12 +328,14 @@
     };
   }
   $("goto-settings").onclick = () => showTab("settings");
+  $("goto-sys-screens").onclick = () => { showTab("menu"); MenuTab.openSystemScreen("sub"); };
   $("save-btn").onclick = saveAll;
   $("revert-btn").onclick = () => {
     if (savedSettings) {
       draftSettings = clone(savedSettings);
       bindSettingsInputs(draftSettings);
       LookTab.bindDraft(view, draftSettings);
+      MenuTab.bindSettings(draftSettings);
     }
     MenuTab.revert();
     NotifyTab.revert();
